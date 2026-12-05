@@ -8,6 +8,47 @@ let mainWindow = null;
 let lastAutoReloadDay = '';
 let keepFile = null;
 
+let closeLedgerFn = null;
+const LEDGER_FILE = 'ChaiKatha_data.json';
+let pendriveLedgerPath = null;
+
+// Pendrive detection: watch removable-drive roots for the ledger file.
+const ledgerRoots = () => {
+  if (process.env.CK_PENDRIVE_DIR) return [process.env.CK_PENDRIVE_DIR];
+  if (process.platform === 'win32') {
+    const roots = [];
+    for (let c = 68; c <= 90; c++) {   // D: .. Z:, never the system drive
+      const r = String.fromCharCode(c) + ':\\';
+      try { fs.accessSync(r); roots.push(r); } catch (e) {}
+    }
+    return roots;
+  }
+  const roots = [];
+  for (const base of ['/media', '/run/media', '/mnt']) {
+    try { for (const d of fs.readdirSync(base)) roots.push(path.join(base, d)); } catch (e) {}
+  }
+  return roots;
+};
+const findPendriveLedger = () => {
+  for (const root of ledgerRoots()) {
+    for (const p of [path.join(root, LEDGER_FILE), path.join(root, 'tally', LEDGER_FILE)]) {
+      try { if (fs.statSync(p).isFile()) return p; } catch (e) {}
+    }
+  }
+  return null;
+};
+
+ipcMain.handle('ck:ledger-probe', () => !!pendriveLedgerPath);
+ipcMain.handle('ck:ledger-read', () => {
+  if (!pendriveLedgerPath) throw new Error('No pendrive ledger file found.');
+  return fs.readFileSync(pendriveLedgerPath, 'utf8');
+});
+ipcMain.handle('ck:ledger-write', (_e, raw) => {
+  if (!pendriveLedgerPath) throw new Error('No pendrive ledger file found.');
+  fs.writeFileSync(pendriveLedgerPath, raw, 'utf8');
+  if (fs.readFileSync(pendriveLedgerPath, 'utf8') !== raw) throw new Error('Integrity check failed after write.');
+});
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -37,6 +78,9 @@ if (!gotLock) {
       const key = d.toDateString();
       if (d.getHours() === 3 && d.getMinutes() >= 30 && lastAutoReloadDay !== key) {
         lastAutoReloadDay = key;
+        // Day boundary: destroy the ledger overlay too, so unsaved ledger
+        // entries never survive into the next business day.
+        if (closeLedgerFn) closeLedgerFn();
         if (mainWindow) mainWindow.webContents.reloadIgnoringCache();
       }
     }, 60 * 1000);
@@ -124,10 +168,27 @@ function createWindow() {
     try { v.webContents.close(); } catch (e) {}
     try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus(); } catch (e) {}
   };
+  const hideLedger = () => {
+    // Close/back on the ledger just hides the overlay; the page, the chosen
+    // file and all unsaved entries stay exactly as they are until Save or the
+    // daily reset.
+    if (!ledgerView) return;
+    try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(ledgerView); } catch (e) {}
+    try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus(); } catch (e) {}
+  };
+  closeLedgerFn = closeLedger;
+  globalThis.__ckCloseLedger = closeLedger;   // test hook: same path the daily reset uses
   const openLedger = (url) => {
-    if (ledgerView) { try { ledgerView.webContents.focus(); } catch (e) {} return; }
+    if (ledgerView) {
+      try {
+        mainWindow.contentView.addChildView(ledgerView);
+        ledgerFit();
+        ledgerView.webContents.focus();
+      } catch (e) {}
+      return;
+    }
     ledgerView = new WebContentsView({
-      webPreferences: { backgroundColor: '#171717', backgroundThrottling: false },
+      webPreferences: { backgroundColor: '#171717', backgroundThrottling: false, preload: path.join(__dirname, 'ledger-preload.js'), contextIsolation: false },
     });
     ledgerView.setBackgroundColor('#171717');
     // Add the view only once the ledger's DAY VIEW has rendered - not merely
@@ -140,6 +201,7 @@ function createWindow() {
       try { ledgerView.webContents.focus(); } catch (e) {}
     };
     ledgerView.webContents.once('did-finish-load', () => {
+      if (pendriveLedgerPath) { try { ledgerView.webContents.send('ck:pendrive', { name: LEDGER_FILE }); } catch (e) {} }
       let tries = 0;
       const t = setInterval(async () => {
         if (!ledgerView) { clearInterval(t); return; }
@@ -165,9 +227,9 @@ function createWindow() {
       return { action: 'deny' };
     });
     ledgerView.webContents.on('will-navigate', (e, u) => {
-      if (!u.startsWith(LEDGER_URL)) {   // ledger's Close/back: return to tables
+      if (!u.startsWith(LEDGER_URL)) {   // ledger's Close/back: hide, return to tables
         e.preventDefault();
-        closeLedger();
+        hideLedger();
       }
     });
     ledgerView.webContents.on('destroyed', () => { ledgerView = null; });
@@ -182,10 +244,20 @@ function createWindow() {
     return { action: 'deny' };
   });
 
+  // Adopt a pendrive ledger file the moment it appears; tell the open ledger.
+  setInterval(() => {
+    const p = findPendriveLedger();
+    if (p === pendriveLedgerPath) return;
+    pendriveLedgerPath = p;
+    if (p && ledgerView && !ledgerView.webContents.isDestroyed()) {
+      try { ledgerView.webContents.send('ck:pendrive', { name: LEDGER_FILE }); } catch (e) {}
+    }
+  }, 2000);
+
   mainWindow.loadURL(APP_URL);
   mainWindow.on('closed', () => { mainWindow = null; });
 
-  if (process.env.CK_TEST || process.env.CK_DRIVE) { try { require('./test-hook.js')(mainWindow); } catch (e) {} try { require('./test-drive.js')(mainWindow); } catch (e) {} try { require('./test-drive2.js')(mainWindow); } catch (e) {} try { require('./test-drive3.js')(mainWindow); } catch (e) {} try { require('./test-drive4.js')(mainWindow); } catch (e) {} try { require('./test-drive5.js')(mainWindow); } catch (e) {} }
+  if (process.env.CK_TEST || process.env.CK_DRIVE) { try { require('./test-hook.js')(mainWindow); } catch (e) {} try { require('./test-drive.js')(mainWindow); } catch (e) {} try { require('./test-drive2.js')(mainWindow); } catch (e) {} try { require('./test-drive3.js')(mainWindow); } catch (e) {} try { require('./test-drive4.js')(mainWindow); } catch (e) {} try { require('./test-drive5.js')(mainWindow); } catch (e) {} try { require('./test-drive6.js')(mainWindow); } catch (e) {} try { require('./test-drive7.js')(mainWindow); } catch (e) {} }
 }
 
 // Silent print to the Windows default printer (the same target
