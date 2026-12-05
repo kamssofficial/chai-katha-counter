@@ -130,13 +130,20 @@ function createWindow() {
       webPreferences: { backgroundColor: '#171717', backgroundThrottling: false },
     });
     ledgerView.setBackgroundColor('#171717');
-    mainWindow.contentView.addChildView(ledgerView);
+    // Add the view only once its content has fully loaded, so the POS stays
+    // visible until the ledger is ready to paint - no dark flash.
+    ledgerView.webContents.once('did-finish-load', () => {
+      if (!ledgerView || !mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.contentView.addChildView(ledgerView);
+      ledgerFit();
+      try { ledgerView.webContents.focus(); } catch (e) {}
+    });
+    ledgerView.webContents.once('did-fail-load', () => { closeLedger(); });
     ledgerFit = () => {
       if (!ledgerView || !mainWindow || mainWindow.isDestroyed()) return;
       const b = mainWindow.getContentBounds();
       ledgerView.setBounds({ x: 0, y: 0, width: b.width, height: b.height });
     };
-    ledgerFit();
     mainWindow.on('resize', ledgerFit);
     ledgerView.webContents.setWindowOpenHandler(({ url: u }) => {
       if (u.startsWith(LEDGER_URL)) { try { ledgerView.webContents.loadURL(u); } catch (e) {} }
