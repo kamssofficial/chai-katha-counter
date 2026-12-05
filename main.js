@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { autoUpdater } = require('electron-updater');
 
-const APP_URL = 'https://chai-katha.surge.sh/?station=1';
+const APP_URL = process.env.CK_URL || 'https://chai-katha.surge.sh/?station=1';
 let mainWindow = null;
 let lastAutoReloadDay = '';
 let keepFile = null;
@@ -77,12 +77,19 @@ function createWindow() {
     backgroundColor: '#171717',
     title: 'Chai Katha Counter v' + app.getVersion(),
     icon: path.join(__dirname, 'icon.png'),
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: false,
       nodeIntegration: false,
       spellcheck: false,
     },
+  });
+
+  // Start maximized filling the screen, keeping the normal title bar and controls.
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.maximize();
+    mainWindow.show();
   });
 
   // Keep the window title as "Chai Katha Counter" instead of the page's title.
@@ -106,7 +113,7 @@ function createWindow() {
   mainWindow.loadURL(APP_URL);
   mainWindow.on('closed', () => { mainWindow = null; });
 
-  if (process.env.CK_TEST) { try { require('./test-hook.js')(mainWindow); } catch (e) {} }
+  if (process.env.CK_TEST || process.env.CK_DRIVE) { try { require('./test-hook.js')(mainWindow); } catch (e) {} try { require('./test-drive.js')(mainWindow); } catch (e) {} }
 }
 
 // Silent print to the Windows default printer (the same target
