@@ -65,13 +65,17 @@ ipcMain.on('pos:keep', (event, key, value) => {
   try { fs.writeFileSync(keepFile, JSON.stringify(keep)); } catch (e) {}
 });
 
+ipcMain.on('pos:keep-get', (event) => {
+  event.returnValue = readKeep();
+});
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1366,
     height: 850,
     autoHideMenuBar: true,
     backgroundColor: '#171717',
-    title: 'Chai Katha Counter',
+    title: 'Chai Katha Counter v' + app.getVersion(),
     icon: path.join(__dirname, 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

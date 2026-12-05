@@ -15,6 +15,15 @@ window.print = function () {
 // Mirror the identity keys (waiter name, device id) to a file via the main
 // process on every write, so they survive any kind of shutdown. Restored on
 // load by the main process if localStorage lost them.
+// Restore mirrored identity keys synchronously, before any page script
+// runs, so the app's name prompt never fires after a storage wipe.
+try {
+  const keep = ipcRenderer.sendSync('pos:keep-get') || {};
+  for (const k of ['ck_waiter', 'ck_device']) {
+    if (keep[k] && !localStorage.getItem(k)) localStorage.setItem(k, keep[k]);
+  }
+} catch (e) {}
+
 const _setItem = localStorage.setItem.bind(localStorage);
 localStorage.setItem = function (key, value) {
   _setItem(key, value);
