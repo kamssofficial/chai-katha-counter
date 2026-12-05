@@ -12,16 +12,30 @@ let closeLedgerFn = null;
 const LEDGER_FILE = 'ChaiKatha_data.json';
 let pendriveLedgerPath = null;
 
-// Pendrive detection: watch removable-drive roots for the ledger file.
-const ledgerRoots = () => {
+// Pendrive detection: watch drive roots for the ledger file.
+// v0.1.10: async + per-drive timeout (a dead drive can no longer freeze the app),
+// finds the file at the root, in "tally", or one folder deeper, matches the name
+// without case, and fires when ANY new ledger file appears (not just the first one found).
+const LEDGER_RE = /^chaikatha.*\.json$/i;
+const withTimeout = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r(null), ms))]);
+let pdLogFile = null;
+const pdLog = (msg) => {
+  try {
+    if (!pdLogFile) pdLogFile = path.join(app.getPath('userData'), 'pendrive-log.txt');
+    try { if (fs.statSync(pdLogFile).size > 60000) fs.writeFileSync(pdLogFile, ''); } catch (e) {}
+    fs.appendFileSync(pdLogFile, new Date().toISOString() + ' ' + msg + '\n');
+  } catch (e) {}
+};
+const listRoots = async () => {
+  if (process.env.CK_PENDRIVE_DIRS) return process.env.CK_PENDRIVE_DIRS.split(';').filter(Boolean);
   if (process.env.CK_PENDRIVE_DIR) return [process.env.CK_PENDRIVE_DIR];
   if (process.platform === 'win32') {
-    const roots = [];
+    const probes = [];
     for (let c = 68; c <= 90; c++) {   // D: .. Z:, never the system drive
       const r = String.fromCharCode(c) + ':\\';
-      try { fs.accessSync(r); roots.push(r); } catch (e) {}
+      probes.push(withTimeout(fs.promises.access(r).then(() => r, () => null), 1500));
     }
-    return roots;
+    return (await Promise.all(probes)).filter(Boolean);
   }
   const roots = [];
   for (const base of ['/media', '/run/media', '/mnt']) {
@@ -29,13 +43,31 @@ const ledgerRoots = () => {
   }
   return roots;
 };
-const findPendriveLedger = () => {
-  for (const root of ledgerRoots()) {
-    for (const p of [path.join(root, LEDGER_FILE), path.join(root, 'tally', LEDGER_FILE)]) {
-      try { if (fs.statSync(p).isFile()) return p; } catch (e) {}
+const ledgerIn = async (dir) => {
+  let names = [];
+  try { names = await withTimeout(fs.promises.readdir(dir, { withFileTypes: true }), 2500) || []; } catch (e) { return null; }
+  const files = names.filter((d) => d.isFile() && LEDGER_RE.test(d.name) && !d.name.toLowerCase().includes('.backup-')).map((d) => d.name);
+  const exact = files.find((n) => n.toLowerCase() === LEDGER_FILE.toLowerCase());
+  const pick = exact || files[0];
+  return pick ? path.join(dir, pick) : null;
+};
+const findAllLedgers = async () => {
+  const found = [];
+  for (const root of await listRoots()) {
+    let hit = await ledgerIn(root);
+    if (!hit) {
+      let subs = [];
+      try { subs = (await withTimeout(fs.promises.readdir(root, { withFileTypes: true }), 2500) || []).filter((d) => d.isDirectory()); } catch (e) {}
+      subs.sort((x, y) => (x.name.toLowerCase() === 'tally' ? -1 : 0) - (y.name.toLowerCase() === 'tally' ? -1 : 0));
+      for (const d of subs.slice(0, 40)) {
+        if (/^(\$recycle\.bin|system volume information)$/i.test(d.name)) continue;
+        hit = await ledgerIn(path.join(root, d.name));
+        if (hit) break;
+      }
     }
+    if (hit) found.push(hit);
   }
-  return null;
+  return found;
 };
 
 ipcMain.handle('ck:ledger-probe', () => !!pendriveLedgerPath);
@@ -245,14 +277,26 @@ function createWindow() {
   });
 
   // Adopt a pendrive ledger file the moment it appears; tell the open ledger.
-  setInterval(() => {
-    const p = findPendriveLedger();
-    if (p === pendriveLedgerPath) return;
-    pendriveLedgerPath = p;
-    if (p && ledgerView && !ledgerView.webContents.isDestroyed()) {
-      try { ledgerView.webContents.send('ck:pendrive', { name: LEDGER_FILE }); } catch (e) {}
-    }
-  }, 2000);
+  let pdKnown = new Set();
+  let pdBusy = false;
+  const pdTick = async () => {
+    if (pdBusy) return;
+    pdBusy = true;
+    try {
+      const all = await findAllLedgers();
+      const fresh = all.filter((p) => !pdKnown.has(p));
+      const gone = !all.includes(pendriveLedgerPath);
+      pdKnown = new Set(all);
+      if (fresh.length) pdLog('ledger file appeared: ' + fresh.join(' | '));
+      if (!all.length && pendriveLedgerPath) pdLog('ledger file gone: ' + pendriveLedgerPath);
+      if (gone || fresh.length) pendriveLedgerPath = fresh[0] || all[0] || null;
+      if (fresh.length && ledgerView && !ledgerView.webContents.isDestroyed()) {
+        try { ledgerView.webContents.send('ck:pendrive', { name: LEDGER_FILE }); pdLog('sent ck:pendrive to ledger'); } catch (e) { pdLog('send failed: ' + e.message); }
+      } else if (fresh.length) pdLog('ledger not open; will tell it when opened');
+    } catch (e) { pdLog('scan error: ' + e.message); }
+    pdBusy = false;
+  };
+  setInterval(pdTick, 2000);
 
   mainWindow.loadURL(APP_URL);
   mainWindow.on('closed', () => { mainWindow = null; });
