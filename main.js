@@ -105,7 +105,24 @@ function createWindow() {
     if (js) mainWindow.webContents.executeJavaScript(js).catch(() => {});
   });
 
+  // Private Ledger (and only it) opens in a real in-app window sharing the
+  // app session, so the POS window - and with it bill/KOT printing - stays
+  // alive, and the ledger keeps its saved file handle. Everything else goes
+  // to the system browser.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://chai-katha-ledger.pages.dev')) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          autoHideMenuBar: true,
+          backgroundColor: '#171717',
+          title: 'Chai Katha Private Ledger',
+          icon: path.join(__dirname, 'icon.png'),
+          width: 1200,
+          height: 850,
+        },
+      };
+    }
     shell.openExternal(url);
     return { action: 'deny' };
   });
@@ -113,7 +130,7 @@ function createWindow() {
   mainWindow.loadURL(APP_URL);
   mainWindow.on('closed', () => { mainWindow = null; });
 
-  if (process.env.CK_TEST || process.env.CK_DRIVE) { try { require('./test-hook.js')(mainWindow); } catch (e) {} try { require('./test-drive.js')(mainWindow); } catch (e) {} }
+  if (process.env.CK_TEST || process.env.CK_DRIVE) { try { require('./test-hook.js')(mainWindow); } catch (e) {} try { require('./test-drive.js')(mainWindow); } catch (e) {} try { require('./test-drive2.js')(mainWindow); } catch (e) {} }
 }
 
 // Silent print to the Windows default printer (the same target
