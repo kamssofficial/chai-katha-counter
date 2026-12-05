@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, session } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, shell, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { autoUpdater } = require('electron-updater');
@@ -83,6 +83,7 @@ function createWindow() {
       contextIsolation: false,
       nodeIntegration: false,
       spellcheck: false,
+      backgroundThrottling: false,
     },
   });
 
@@ -105,23 +106,56 @@ function createWindow() {
     if (js) mainWindow.webContents.executeJavaScript(js).catch(() => {});
   });
 
-  // Private Ledger (and only it) opens in a real in-app window sharing the
-  // app session, so the POS window - and with it bill/KOT printing - stays
-  // alive, and the ledger keeps its saved file handle. Everything else goes
-  // to the system browser.
+  // Private Ledger opens as an overlay view INSIDE the app window, sharing
+  // the app session. The POS renderer stays loaded underneath, so bill/KOT
+  // printing keeps working while the ledger is open. The ledger's Close (or
+  // any navigation back to the POS) is intercepted and simply removes the
+  // overlay - the tables screen is exactly as it was, no reload, no flash.
+  // Anything else goes to the system browser.
+  const LEDGER_URL = process.env.CK_LEDGER_URL || 'https://chai-katha-ledger.pages.dev/';
+  let ledgerView = null, ledgerFit = null;
+  const closeLedger = () => {
+    if (ledgerFit && mainWindow && !mainWindow.isDestroyed()) { try { mainWindow.removeListener('resize', ledgerFit); } catch (e) {} }
+    ledgerFit = null;
+    if (!ledgerView) return;
+    const v = ledgerView;
+    ledgerView = null;
+    try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(v); } catch (e) {}
+    try { v.webContents.close(); } catch (e) {}
+    try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus(); } catch (e) {}
+  };
+  const openLedger = (url) => {
+    if (ledgerView) { try { ledgerView.webContents.focus(); } catch (e) {} return; }
+    ledgerView = new WebContentsView({
+      webPreferences: { backgroundColor: '#171717', backgroundThrottling: false },
+    });
+    ledgerView.setBackgroundColor('#171717');
+    mainWindow.contentView.addChildView(ledgerView);
+    ledgerFit = () => {
+      if (!ledgerView || !mainWindow || mainWindow.isDestroyed()) return;
+      const b = mainWindow.getContentBounds();
+      ledgerView.setBounds({ x: 0, y: 0, width: b.width, height: b.height });
+    };
+    ledgerFit();
+    mainWindow.on('resize', ledgerFit);
+    ledgerView.webContents.setWindowOpenHandler(({ url: u }) => {
+      if (u.startsWith(LEDGER_URL)) { try { ledgerView.webContents.loadURL(u); } catch (e) {} }
+      else shell.openExternal(u);
+      return { action: 'deny' };
+    });
+    ledgerView.webContents.on('will-navigate', (e, u) => {
+      if (!u.startsWith(LEDGER_URL)) {   // ledger's Close/back: return to tables
+        e.preventDefault();
+        closeLedger();
+      }
+    });
+    ledgerView.webContents.on('destroyed', () => { ledgerView = null; });
+    ledgerView.webContents.loadURL(url);
+  };
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://chai-katha-ledger.pages.dev')) {
-      return {
-        action: 'allow',
-        overrideBrowserWindowOptions: {
-          autoHideMenuBar: true,
-          backgroundColor: '#171717',
-          title: 'Chai Katha Private Ledger',
-          icon: path.join(__dirname, 'icon.png'),
-          width: 1200,
-          height: 850,
-        },
-      };
+    if (url.startsWith(LEDGER_URL)) {
+      openLedger(url);
+      return { action: 'deny' };
     }
     shell.openExternal(url);
     return { action: 'deny' };
@@ -130,7 +164,7 @@ function createWindow() {
   mainWindow.loadURL(APP_URL);
   mainWindow.on('closed', () => { mainWindow = null; });
 
-  if (process.env.CK_TEST || process.env.CK_DRIVE) { try { require('./test-hook.js')(mainWindow); } catch (e) {} try { require('./test-drive.js')(mainWindow); } catch (e) {} try { require('./test-drive2.js')(mainWindow); } catch (e) {} }
+  if (process.env.CK_TEST || process.env.CK_DRIVE) { try { require('./test-hook.js')(mainWindow); } catch (e) {} try { require('./test-drive.js')(mainWindow); } catch (e) {} try { require('./test-drive2.js')(mainWindow); } catch (e) {} try { require('./test-drive3.js')(mainWindow); } catch (e) {} try { require('./test-drive4.js')(mainWindow); } catch (e) {} try { require('./test-drive5.js')(mainWindow); } catch (e) {} }
 }
 
 // Silent print to the Windows default printer (the same target
