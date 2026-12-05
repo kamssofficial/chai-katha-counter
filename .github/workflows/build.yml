@@ -1,4 +1,6 @@
 name: Build Windows installer
+permissions:
+  contents: write
 on:
   push:
     tags: ['v*']
