@@ -1,6 +1,6 @@
 {
   "name": "chai-katha-counter",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Chai Katha counter app - native Windows print station",
   "main": "main.js",
@@ -16,8 +16,15 @@
   "build": {
     "appId": "com.chaikatha.counter",
     "productName": "Chai Katha Counter",
-    "files": ["main.js", "preload.js", "icon.png"],
-    "win": { "target": "nsis", "icon": "icon.png" },
+    "files": [
+      "main.js",
+      "preload.js",
+      "icon.png"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "icon.png"
+    },
     "nsis": {
       "oneClick": true,
       "perMachine": false,
@@ -25,6 +32,12 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Chai Katha Counter"
     },
-    "publish": [{ "provider": "github", "owner": "kamssofficial", "repo": "chai-katha-counter" }]
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "kamssofficial",
+        "repo": "chai-katha-counter"
+      }
+    ]
   }
 }

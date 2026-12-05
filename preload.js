@@ -11,3 +11,14 @@ window.print = function () {
     setTimeout(() => window.dispatchEvent(new Event('afterprint')), 250);
   });
 };
+
+// Mirror the identity keys (waiter name, device id) to a file via the main
+// process on every write, so they survive any kind of shutdown. Restored on
+// load by the main process if localStorage lost them.
+const _setItem = localStorage.setItem.bind(localStorage);
+localStorage.setItem = function (key, value) {
+  _setItem(key, value);
+  if (key === 'ck_waiter' || key === 'ck_device') {
+    try { ipcRenderer.send('pos:keep', key, String(value)); } catch (e) {}
+  }
+};

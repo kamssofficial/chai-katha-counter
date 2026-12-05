@@ -1,10 +1,12 @@
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, session } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const { autoUpdater } = require('electron-updater');
 
 const APP_URL = 'https://chai-katha.surge.sh/?station=1';
 let mainWindow = null;
 let lastAutoReloadDay = '';
+let keepFile = null;
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -19,6 +21,7 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     app.setLoginItemSettings({ openAtLogin: true });
+    keepFile = path.join(app.getPath('userData'), 'ck-keep.json');
     createWindow();
 
     if (app.isPackaged) {
@@ -39,8 +42,28 @@ if (!gotLock) {
     }, 60 * 1000);
   });
 
+  // Flush DOM storage to disk on exit so localStorage (waiter name, device
+  // id, settings) survives restarts.
+  app.on('before-quit', () => {
+    try { session.defaultSession.flushStorageData(); } catch (e) {}
+  });
+
   app.on('window-all-closed', () => app.quit());
 }
+
+function readKeep() {
+  try { return JSON.parse(fs.readFileSync(keepFile, 'utf8')); } catch (e) { return {}; }
+}
+
+// Identity-key mirror: the renderer reports every write of ck_waiter /
+// ck_device; we persist them outside the browser profile.
+ipcMain.on('pos:keep', (event, key, value) => {
+  if (!keepFile || (key !== 'ck_waiter' && key !== 'ck_device')) return;
+  const keep = readKeep();
+  if (keep[key] === value) return;
+  keep[key] = value;
+  try { fs.writeFileSync(keepFile, JSON.stringify(keep)); } catch (e) {}
+});
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -58,6 +81,19 @@ function createWindow() {
     },
   });
 
+  // Keep the window title as "Chai Katha Counter" instead of the page's title.
+  mainWindow.on('page-title-updated', (e) => e.preventDefault());
+
+  // Restore mirrored identity keys before the app's name prompt can appear.
+  mainWindow.webContents.on('did-finish-load', () => {
+    const keep = readKeep();
+    const js = Object.keys(keep).map((k) =>
+      'if(!localStorage.getItem(' + JSON.stringify(k) + '))localStorage.setItem(' +
+      JSON.stringify(k) + ',' + JSON.stringify(keep[k]) + ');'
+    ).join('');
+    if (js) mainWindow.webContents.executeJavaScript(js).catch(() => {});
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
     return { action: 'deny' };
@@ -65,18 +101,19 @@ function createWindow() {
 
   mainWindow.loadURL(APP_URL);
   mainWindow.on('closed', () => { mainWindow = null; });
+
+  if (process.env.CK_TEST) { try { require('./test-hook.js')(mainWindow); } catch (e) {} }
 }
 
 // Silent print to the Windows default printer (the same target
-// --kiosk-printing used). CSS @page size (80mm) is honored. If silent
-// printing fails, fall back to the normal dialog so a bill is never lost.
+// --kiosk-printing used). CSS @page size (80mm) and margins are honored. If
+// silent printing fails, fall back to the normal dialog so a bill is never
+// lost.
 ipcMain.handle('pos:print', async (event) => {
   const wc = event.sender;
-  const printers = wc.getPrintersAsync ? await wc.getPrintersAsync() : wc.getPrinters();
-  const def = printers.find((p) => p.isDefault) || printers[0];
-  const base = { printBackground: true, margins: { marginType: 'none' }, preferCSSPageSize: true };
+  const base = { printBackground: true, preferCSSPageSize: true };
   return new Promise((resolve) => {
-    wc.print({ ...base, silent: true, deviceName: def ? def.name : '' }, (ok, reason) => {
+    wc.print({ ...base, silent: true, deviceName: '' }, (ok, reason) => {
       if (ok) return resolve({ ok: true });
       wc.print({ ...base, silent: false }, (ok2, reason2) =>
         resolve({ ok: ok2, fallback: true, reason: reason || reason2 })
