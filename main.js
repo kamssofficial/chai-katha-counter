@@ -130,13 +130,27 @@ function createWindow() {
       webPreferences: { backgroundColor: '#171717', backgroundThrottling: false },
     });
     ledgerView.setBackgroundColor('#171717');
-    // Add the view only once its content has fully loaded, so the POS stays
-    // visible until the ledger is ready to paint - no dark flash.
-    ledgerView.webContents.once('did-finish-load', () => {
+    // Add the view only once the ledger's DAY VIEW has rendered - not merely
+    // when the page loads - so the POS stays visible until then and the
+    // ledger's start/file-picker page never flashes on screen.
+    const showOverlay = () => {
       if (!ledgerView || !mainWindow || mainWindow.isDestroyed()) return;
       mainWindow.contentView.addChildView(ledgerView);
       ledgerFit();
       try { ledgerView.webContents.focus(); } catch (e) {}
+    };
+    ledgerView.webContents.once('did-finish-load', () => {
+      let tries = 0;
+      const t = setInterval(async () => {
+        if (!ledgerView) { clearInterval(t); return; }
+        tries++;
+        let ready = false;
+        try {
+          ready = await ledgerView.webContents.executeJavaScript(
+            "(()=>{const a=document.getElementById('app');const g=document.getElementById('gate');return !!a&&a.style.display!=='none'&&!!document.querySelector('.day-title')&&(!g||g.style.display==='none')})()");
+        } catch (e) {}
+        if (ready || tries > 50) { clearInterval(t); showOverlay(); }
+      }, 100);
     });
     ledgerView.webContents.once('did-fail-load', () => { closeLedger(); });
     ledgerFit = () => {
