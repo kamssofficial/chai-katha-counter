@@ -9,6 +9,13 @@ let lastAutoReloadDay = '';
 let keepFile = null;
 
 let closeLedgerFn = null;
+// Caller checks for native calls: only the real ledger view may touch the pendrive
+// bridge, and only the real POS window may print or mirror identity keys.
+const LEDGER_BASE = process.env.CK_LEDGER_URL || 'https://chai-katha-ledger.pages.dev/';
+const APP_ORIGIN = new URL(APP_URL).origin;
+let ledgerWcId = null, mainWcId = null;
+const fromLedger = (e) => !!e.senderFrame && e.sender.id === ledgerWcId && e.senderFrame === e.sender.mainFrame && e.senderFrame.url.startsWith(LEDGER_BASE);
+const fromMain = (e) => !!e.senderFrame && e.sender.id === mainWcId && e.senderFrame === e.sender.mainFrame && e.senderFrame.url.startsWith(APP_ORIGIN);
 const LEDGER_FILE = 'ChaiKatha_data.json';
 let pendriveLedgerPath = null;
 
@@ -70,12 +77,15 @@ const findAllLedgers = async () => {
   return found;
 };
 
-ipcMain.handle('ck:ledger-probe', () => !!pendriveLedgerPath);
-ipcMain.handle('ck:ledger-read', () => {
+ipcMain.handle('ck:ledger-probe', (e) => { if (!fromLedger(e)) return false; return !!pendriveLedgerPath; });
+ipcMain.handle('ck:ledger-read', (e) => {
+  if (!fromLedger(e)) throw new Error('Not allowed.');
   if (!pendriveLedgerPath) throw new Error('No pendrive ledger file found.');
   return fs.readFileSync(pendriveLedgerPath, 'utf8');
 });
-ipcMain.handle('ck:ledger-write', (_e, raw) => {
+ipcMain.handle('ck:ledger-write', (e, raw) => {
+  if (!fromLedger(e)) throw new Error('Not allowed.');
+  if (typeof raw !== 'string' || raw.length > 10000000) throw new Error('Bad data.');
   if (!pendriveLedgerPath) throw new Error('No pendrive ledger file found.');
   fs.writeFileSync(pendriveLedgerPath, raw, 'utf8');
   if (fs.readFileSync(pendriveLedgerPath, 'utf8') !== raw) throw new Error('Integrity check failed after write.');
@@ -134,6 +144,7 @@ function readKeep() {
 // Identity-key mirror: the renderer reports every write of ck_waiter /
 // ck_device; we persist them outside the browser profile.
 ipcMain.on('pos:keep', (event, key, value) => {
+  if (!fromMain(event)) return;
   if (!keepFile || (key !== 'ck_waiter' && key !== 'ck_device')) return;
   const keep = readKeep();
   if (keep[key] === value) return;
@@ -142,6 +153,7 @@ ipcMain.on('pos:keep', (event, key, value) => {
 });
 
 ipcMain.on('pos:keep-get', (event) => {
+  if (!fromMain(event)) { event.returnValue = {}; return; }
   event.returnValue = readKeep();
 });
 
@@ -162,6 +174,8 @@ function createWindow() {
       backgroundThrottling: false,
     },
   });
+
+  mainWcId = mainWindow.webContents.id;
 
   // Start maximized filling the screen, keeping the normal title bar and controls.
   mainWindow.once('ready-to-show', () => {
@@ -188,14 +202,14 @@ function createWindow() {
   // any navigation back to the POS) is intercepted and simply removes the
   // overlay - the tables screen is exactly as it was, no reload, no flash.
   // Anything else goes to the system browser.
-  const LEDGER_URL = process.env.CK_LEDGER_URL || 'https://chai-katha-ledger.pages.dev/';
+  const LEDGER_URL = LEDGER_BASE;
   let ledgerView = null, ledgerFit = null;
   const closeLedger = () => {
     if (ledgerFit && mainWindow && !mainWindow.isDestroyed()) { try { mainWindow.removeListener('resize', ledgerFit); } catch (e) {} }
     ledgerFit = null;
     if (!ledgerView) return;
     const v = ledgerView;
-    ledgerView = null;
+    ledgerView = null; ledgerWcId = null;
     try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(v); } catch (e) {}
     try { v.webContents.close(); } catch (e) {}
     try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus(); } catch (e) {}
@@ -222,6 +236,7 @@ function createWindow() {
     ledgerView = new WebContentsView({
       webPreferences: { backgroundColor: '#171717', backgroundThrottling: false, preload: path.join(__dirname, 'ledger-preload.js'), contextIsolation: false },
     });
+    ledgerWcId = ledgerView.webContents.id;
     ledgerView.setBackgroundColor('#171717');
     // Add the view only once the ledger's DAY VIEW has rendered - not merely
     // when the page loads - so the POS stays visible until then and the
@@ -255,7 +270,7 @@ function createWindow() {
     mainWindow.on('resize', ledgerFit);
     ledgerView.webContents.setWindowOpenHandler(({ url: u }) => {
       if (u.startsWith(LEDGER_URL)) { try { ledgerView.webContents.loadURL(u); } catch (e) {} }
-      else shell.openExternal(u);
+      else { try { if (new URL(u).protocol === 'https:') shell.openExternal(u); } catch (e) {} }
       return { action: 'deny' };
     });
     ledgerView.webContents.on('will-navigate', (e, u) => {
@@ -264,7 +279,7 @@ function createWindow() {
         hideLedger();
       }
     });
-    ledgerView.webContents.on('destroyed', () => { ledgerView = null; });
+    ledgerView.webContents.on('destroyed', () => { ledgerView = null; ledgerWcId = null; });
     ledgerView.webContents.loadURL(url);
   };
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -272,8 +287,12 @@ function createWindow() {
       openLedger(url);
       return { action: 'deny' };
     }
-    shell.openExternal(url);
+    try { if (new URL(url).protocol === 'https:') shell.openExternal(url); } catch (e) {}
     return { action: 'deny' };
+  });
+  // The counter window never leaves the POS site.
+  mainWindow.webContents.on('will-navigate', (e, u) => {
+    if (!u.startsWith(APP_ORIGIN)) e.preventDefault();
   });
 
   // Adopt a pendrive ledger file the moment it appears; tell the open ledger.
@@ -309,6 +328,7 @@ function createWindow() {
 // silent printing fails, fall back to the normal dialog so a bill is never
 // lost.
 ipcMain.handle('pos:print', async (event) => {
+  if (!fromMain(event)) return { ok: false, reason: 'not allowed' };
   const wc = event.sender;
   const base = { printBackground: true, preferCSSPageSize: true };
   return new Promise((resolve) => {

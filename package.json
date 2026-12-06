@@ -1,6 +1,6 @@
 {
   "name": "chai-katha-counter",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "private": true,
   "description": "Chai Katha counter app - native Windows print station",
   "main": "main.js",
@@ -19,6 +19,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "ledger-preload.js",
       "icon.png"
     ],
     "win": {
