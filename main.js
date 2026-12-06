@@ -234,7 +234,7 @@ function createWindow() {
       return;
     }
     ledgerView = new WebContentsView({
-      webPreferences: { backgroundColor: '#171717', backgroundThrottling: false, preload: path.join(__dirname, 'ledger-preload.js'), contextIsolation: false },
+      webPreferences: { backgroundColor: '#171717', backgroundThrottling: false, preload: path.join(__dirname, 'ledger-preload.js'), contextIsolation: true, nodeIntegration: false },
     });
     ledgerWcId = ledgerView.webContents.id;
     ledgerView.setBackgroundColor('#171717');

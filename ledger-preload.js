@@ -1,8 +1,10 @@
 // Exposes the native pendrive bridge to the ledger page inside the overlay.
-const { ipcRenderer } = require('electron');
-window.__ckNative = {
+// The ledger view runs with contextIsolation ON: the page only sees this small API,
+// never Electron itself. Every call is also checked in the main process.
+const { contextBridge, ipcRenderer } = require('electron');
+contextBridge.exposeInMainWorld('__ckNative', {
   probe: () => ipcRenderer.invoke('ck:ledger-probe'),
   read: () => ipcRenderer.invoke('ck:ledger-read'),
-  write: (raw) => ipcRenderer.invoke('ck:ledger-write', raw),
-  onPendrive: (cb) => ipcRenderer.on('ck:pendrive', (_e, info) => cb(info)),
-};
+  write: (raw) => ipcRenderer.invoke('ck:ledger-write', String(raw)),
+  onPendrive: (cb) => { if (typeof cb === 'function') ipcRenderer.on('ck:pendrive', (_e, info) => cb({ name: String(info && info.name || '') })); },
+});
