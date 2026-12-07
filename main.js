@@ -107,6 +107,14 @@ if (!gotLock) {
     keepFile = path.join(app.getPath('userData'), 'ck-keep.json');
     createWindow();
 
+    // App updates: downloaded updates used to install only when the app quit.
+    // The counter app is never quit, so the PC stayed on the old version.
+    // Now a downloaded update installs during the nightly quiet hour below,
+    // and update errors go to a log file instead of failing silently.
+    let ckUpdateReady = false;
+    const updLog = (m) => { try { require('fs').appendFileSync(path.join(app.getPath('userData'), 'ck-update.log'), new Date().toISOString() + ' ' + m + '\n'); } catch (e) {} };
+    autoUpdater.on('update-downloaded', (info) => { ckUpdateReady = true; updLog('downloaded ' + (info && info.version)); });
+    autoUpdater.on('error', (e) => updLog('error: ' + ((e && e.message) || e)));
     if (app.isPackaged) {
       autoUpdater.autoDownload = true;
       autoUpdater.checkForUpdatesAndNotify();
@@ -114,18 +122,22 @@ if (!gotLock) {
     }
 
     // Daily quiet-hour reload (after the 2 AM purge) so web updates land
-    // without anyone touching the PC.
-    setInterval(() => {
+    // without anyone touching the PC. A downloaded app update installs at
+    // the same time: quitAndInstall updates silently and relaunches the app.
+    const quietHour = (force) => {
       const d = new Date();
       const key = d.toDateString();
-      if (d.getHours() === 3 && d.getMinutes() >= 30 && lastAutoReloadDay !== key) {
+      if (force || (d.getHours() === 3 && d.getMinutes() >= 30 && lastAutoReloadDay !== key)) {
         lastAutoReloadDay = key;
         // Day boundary: destroy the ledger overlay too, so unsaved ledger
         // entries never survive into the next business day.
         if (closeLedgerFn) closeLedgerFn();
+        if (ckUpdateReady) { updLog('installing update at quiet hour'); autoUpdater.quitAndInstall(true, true); return; }
         if (mainWindow) mainWindow.webContents.reloadIgnoringCache();
       }
-    }, 60 * 1000);
+    };
+    setInterval(quietHour, 60 * 1000);
+    globalThis.__ckQuietHour = quietHour;   // test hook: same path the nightly timer uses
   });
 
   // Flush DOM storage to disk on exit so localStorage (waiter name, device
@@ -320,7 +332,7 @@ function createWindow() {
   mainWindow.loadURL(APP_URL);
   mainWindow.on('closed', () => { mainWindow = null; });
 
-  if (process.env.CK_TEST || process.env.CK_DRIVE) { try { require('./test-hook.js')(mainWindow); } catch (e) {} try { require('./test-drive.js')(mainWindow); } catch (e) {} try { require('./test-drive2.js')(mainWindow); } catch (e) {} try { require('./test-drive3.js')(mainWindow); } catch (e) {} try { require('./test-drive4.js')(mainWindow); } catch (e) {} try { require('./test-drive5.js')(mainWindow); } catch (e) {} try { require('./test-drive6.js')(mainWindow); } catch (e) {} try { require('./test-drive7.js')(mainWindow); } catch (e) {} try { require('./test-drive8.js')(mainWindow); } catch (e) {} }
+  if (process.env.CK_TEST || process.env.CK_DRIVE) { try { require('./test-hook.js')(mainWindow); } catch (e) {} try { require('./test-drive.js')(mainWindow); } catch (e) {} try { require('./test-drive2.js')(mainWindow); } catch (e) {} try { require('./test-drive3.js')(mainWindow); } catch (e) {} try { require('./test-drive4.js')(mainWindow); } catch (e) {} try { require('./test-drive5.js')(mainWindow); } catch (e) {} try { require('./test-drive6.js')(mainWindow); } catch (e) {} try { require('./test-drive7.js')(mainWindow); } catch (e) {} try { require('./test-drive8.js')(mainWindow); } catch (e) {} try { require('./test-drive26.js')(mainWindow); } catch (e) {} }
 }
 
 // Silent print to the Windows default printer (the same target
