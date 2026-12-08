@@ -133,9 +133,56 @@ if (!gotLock) {
         // entries never survive into the next business day.
         if (closeLedgerFn) closeLedgerFn();
         if (ckUpdateReady) { updLog('installing update at quiet hour'); autoUpdater.quitAndInstall(true, true); return; }
-        if (mainWindow) mainWindow.webContents.reloadIgnoringCache();
+        if (mainWindow) ckFreshReload('quiet hour');
       }
     };
+
+    // Fresh reload: drop only the service worker and its cache (never orders,
+    // drafts or settings, which live in IndexedDB/localStorage), then reload.
+    const ckFreshReload = async (why) => {
+      try {
+        updLog('fresh reload: ' + why);
+        await mainWindow.webContents.session.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] });
+      } catch (e) { updLog('clear error: ' + ((e && e.message) || e)); }
+      try { mainWindow.webContents.reloadIgnoringCache(); } catch (e) {}
+    };
+    // Idle web-update watch: if the live POS is newer than the page running here,
+    // and the PC has had no keyboard/mouse/touch for 3 minutes, and the POS says
+    // it is completely safe (home screen, no bill or draft, nothing printing or
+    // syncing, ledger closed), reload. Never more than once per 30 minutes.
+    const SAFE_JS = `(async()=>{try{
+      const r=await fetch('version.json?w='+Date.now(),{cache:'no-store'});const v=await r.json();
+      if(!(Number(v.version)>Number(APP_VERSION)))return 'current';
+      if(S.view!=='home'||S.editOrderId||S.pendingPick||S.printedEdit)return 'busy-view';
+      if(Object.values(S.cart||{}).some(x=>x.qty>0))return 'busy-cart';
+      if(document.getElementById('sheetRoot').children.length)return 'busy-sheet';
+      if((document.getElementById('homeQuickIn')?.value||'').trim())return 'busy-typing';
+      if(stationBusy||stationQueue.length||missedJobs.length||pendingPrints||orderActionBusy||syncFlushPromise||syncQueue.length)return 'busy-work';
+      if(Object.values(draftStore().items||{}).some(d=>!ckDeletedDraft(d)&&(d.pendingPick||Object.values(d.cart||{}).some(x=>x.qty>0))))return 'busy-draft';
+      if((await ckCounterPending()).length)return 'busy-counterjobs';
+      if(!persistDraft())return 'busy-persist';
+      return 'reload';}catch(e){return 'err'}})()`;
+    let lastIdleReload = 0, watchBusy = false;
+    const idleWatch = async () => {
+      if (watchBusy || !mainWindow || mainWindow.isDestroyed()) return;
+      if (Date.now() - lastIdleReload < 30 * 60 * 1000) return;
+      if (globalThis.__ckLedgerOpen && globalThis.__ckLedgerOpen()) return;
+      let idle = 0;
+      try { idle = require('electron').powerMonitor.getSystemIdleTime(); } catch (e) { return; }
+      const needIdle = process.env.CK_IDLE_SEC !== undefined ? Number(process.env.CK_IDLE_SEC) : 180;
+      if (!(idle >= needIdle)) return;
+      watchBusy = true;
+      try {
+        const r = await mainWindow.webContents.executeJavaScript(SAFE_JS);
+        if (process.env.CK_TEST) console.log('IDLEWATCH', r);
+        if (r === 'reload') {
+          // re-check idleness and ledger right before acting
+          if (require('electron').powerMonitor.getSystemIdleTime() >= Math.min(60, needIdle) && !(globalThis.__ckLedgerOpen && globalThis.__ckLedgerOpen())) { lastIdleReload = Date.now(); await ckFreshReload('idle web update'); }
+        }
+      } catch (e) {} finally { watchBusy = false; }
+    };
+    setInterval(idleWatch, 60 * 1000);
+    globalThis.__ckIdleWatch = idleWatch;   // test hook
     setInterval(quietHour, 60 * 1000);
     globalThis.__ckQuietHour = quietHour;   // test hook: same path the nightly timer uses
   });
@@ -235,6 +282,7 @@ function createWindow() {
     try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus(); } catch (e) {}
   };
   closeLedgerFn = closeLedger;
+  globalThis.__ckLedgerOpen = () => !!ledgerView;
   globalThis.__ckCloseLedger = closeLedger;   // test hook: same path the daily reset uses
   const openLedger = (url) => {
     if (ledgerView) {
@@ -332,7 +380,7 @@ function createWindow() {
   mainWindow.loadURL(APP_URL);
   mainWindow.on('closed', () => { mainWindow = null; });
 
-  if (process.env.CK_TEST || process.env.CK_DRIVE) { try { require('./test-hook.js')(mainWindow); } catch (e) {} try { require('./test-drive.js')(mainWindow); } catch (e) {} try { require('./test-drive2.js')(mainWindow); } catch (e) {} try { require('./test-drive3.js')(mainWindow); } catch (e) {} try { require('./test-drive4.js')(mainWindow); } catch (e) {} try { require('./test-drive5.js')(mainWindow); } catch (e) {} try { require('./test-drive6.js')(mainWindow); } catch (e) {} try { require('./test-drive7.js')(mainWindow); } catch (e) {} try { require('./test-drive8.js')(mainWindow); } catch (e) {} try { require('./test-drive26.js')(mainWindow); } catch (e) {} }
+  if (process.env.CK_TEST || process.env.CK_DRIVE) { try { require('./test-hook.js')(mainWindow); } catch (e) {} try { require('./test-drive.js')(mainWindow); } catch (e) {} try { require('./test-drive2.js')(mainWindow); } catch (e) {} try { require('./test-drive3.js')(mainWindow); } catch (e) {} try { require('./test-drive4.js')(mainWindow); } catch (e) {} try { require('./test-drive5.js')(mainWindow); } catch (e) {} try { require('./test-drive6.js')(mainWindow); } catch (e) {} try { require('./test-drive7.js')(mainWindow); } catch (e) {} try { require('./test-drive8.js')(mainWindow); } catch (e) {} try { require('./test-drive26.js')(mainWindow); } catch (e) {} try { require('./test-drive27.js')(mainWindow); } catch (e) {} }
 }
 
 // Silent print to the Windows default printer (the same target

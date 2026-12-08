@@ -1,6 +1,6 @@
 {
   "name": "chai-katha-counter",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "private": true,
   "description": "Chai Katha counter app - native Windows print station",
   "main": "main.js",
