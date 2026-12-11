@@ -387,6 +387,67 @@ function createWindow() {
 // --kiosk-printing used). CSS @page size (80mm) and margins are honored. If
 // silent printing fails, fall back to the normal dialog so a bill is never
 // lost.
+// Printer geometry probe (v0.1.16): reads the Windows default printer's real
+// paper size, margins and hard margin so the bill template can be aligned to
+// the actual head instead of a guess. Read-only: it reads the driver's settings
+// and never sends a job. Cached for the life of the process; any failure caches
+// an error object and leaves printing exactly as it was.
+let ckPrinterProbe = null;
+const PRINTER_PS = [
+  "$ErrorActionPreference = 'SilentlyContinue'",
+  "Add-Type -AssemblyName System.Drawing | Out-Null",
+  "$ps = New-Object System.Drawing.Printing.PrinterSettings",
+  "if (-not $ps.IsValid) { $ps.PrinterName = [System.Drawing.Printing.PrinterSettings]::InstalledPrinters[0] }",
+  "$pg = $ps.DefaultPageSettings",
+  "$paper = $pg.PaperSize",
+  "$m = $pg.Margins",
+  "$res = $pg.PrinterResolution",
+  "$sizes = @()",
+  "try { $sizes = @($ps.PaperSizes | ForEach-Object { \"$($_.PaperName):$([math]::Round($_.Width*0.254,1))x$([math]::Round($_.Height*0.254,1))\" } | Select-Object -First 10) } catch {}",
+  "$out = [ordered]@{",
+  "  ok = [bool]$ps.IsValid",
+  "  name = $ps.PrinterName",
+  "  isDefault = $ps.IsDefaultPrinter",
+  "  paperName = $paper.PaperName",
+  "  w_mm = [math]::Round($paper.Width*0.254,2)",
+  "  h_mm = [math]::Round($paper.Height*0.254,2)",
+  "  margin_mm = [ordered]@{",
+  "    left = [math]::Round($m.Left*0.254,2); right = [math]::Round($m.Right*0.254,2)",
+  "    top = [math]::Round($m.Top*0.254,2); bottom = [math]::Round($m.Bottom*0.254,2)",
+  "  }",
+  "  hard_mm = [ordered]@{ x = [math]::Round($pg.HardMarginX*0.254,2); y = [math]::Round($pg.HardMarginY*0.254,2) }",
+  "  area_mm = [ordered]@{",
+  "    w = [math]::Round(($paper.Width-$m.Left-$m.Right)*0.254,2)",
+  "    h = [math]::Round(($paper.Height-$m.Top-$m.Bottom)*0.254,2)",
+  "  }",
+  "  dpi = [ordered]@{ x = $res.X; y = $res.Y; kind = \"$($res.Kind)\" }",
+  "  color = $ps.SupportsColor",
+  "  paperSizes = $sizes",
+  "}",
+  "$out | ConvertTo-Json -Compress -Depth 4"
+].join('\n');
+const probePrinter = () => {
+  if (ckPrinterProbe) return ckPrinterProbe;
+  ckPrinterProbe = new Promise((resolve) => {
+    if (process.platform !== 'win32') return resolve(null);
+    try {
+      require('child_process').execFile('powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PRINTER_PS],
+        { timeout: 15000, windowsHide: true, maxBuffer: 1048576 },
+        (err, stdout) => {
+          if (err) return resolve({ ok: false, error: String(err.message || err).slice(0, 200) });
+          const line = String(stdout || '').trim().split(/\r?\n/).pop() || '';
+          try { resolve(JSON.parse(line)); } catch (e) { resolve({ ok: false, error: 'parse' }); }
+        });
+    } catch (e) { resolve({ ok: false, error: String((e && e.message) || e).slice(0, 200) }); }
+  });
+  return ckPrinterProbe;
+};
+ipcMain.handle('ck:printer-info', async (event) => {
+  if (!fromMain(event)) return null;
+  try { return await probePrinter(); } catch (e) { return null; }
+});
+
 ipcMain.handle('pos:print', async (event) => {
   if (!fromMain(event)) return { ok: false, reason: 'not allowed' };
   const wc = event.sender;

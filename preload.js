@@ -31,3 +31,9 @@ localStorage.setItem = function (key, value) {
     try { ipcRenderer.send('pos:keep', key, String(value)); } catch (e) {}
   }
 };
+
+// Printer geometry (v0.1.16): the page asks once and puts the numbers in its
+// heartbeat. The main process only answers the real POS window.
+window.ckPrinterInfo = function () {
+  try { return ipcRenderer.invoke('ck:printer-info'); } catch (e) { return Promise.resolve(null); }
+};
