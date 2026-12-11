@@ -1,6 +1,9 @@
-# Chai Katha Counter
+# Chai Katha Counter — releases only
 
-Native Windows counter app for Chai Katha: wraps https://chai-katha.surge.sh/?station=1 in a normal window with silent thermal printing (replaces Chrome --kiosk/--kiosk-printing) and auto-updates via GitHub Releases.
+This repository holds the built Windows installer and update files for the
+Chai Katha Counter app. There is no source code here.
 
-- Tag `v*` pushes build the NSIS installer on GitHub Actions and publish a release with `latest.yml`.
-- Installs per-user, creates a desktop shortcut, starts on Windows login.
+Installed copies of the app update from this repo's releases, so the repository
+name must not change.
+
+Source lives in the private repo `kamssofficial/chai-katha`, folder `counter/`.
