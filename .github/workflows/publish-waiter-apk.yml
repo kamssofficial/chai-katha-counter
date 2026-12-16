@@ -1,0 +1,58 @@
+name: Publish Chai Katha waiter APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      asset_url:
+        description: Exact build-73 ChaiKatha.apk URL from chai-katha-apk-build
+        required: true
+        type: string
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download only the expected public v73 asset
+        env:
+          APK_URL: ${{ inputs.asset_url }}
+        run: |
+          set -euo pipefail
+          EXPECTED_URL='https://github.com/kamssofficial/chai-katha-apk-build/releases/download/build-73/ChaiKatha.apk'
+          [ "$APK_URL" = "$EXPECTED_URL" ] || { echo 'Unexpected asset URL; refusing download.' >&2; exit 1; }
+          curl --fail --location --silent --show-error "$APK_URL" --output ChaiKatha.apk
+          test -s ChaiKatha.apk || { echo 'Downloaded APK is empty.' >&2; exit 1; }
+
+      - name: Verify APK package, version, and signing certificate
+        run: |
+          set -euo pipefail
+          BT="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          test -x "$BT/aapt2" || { echo 'Android aapt2 is unavailable.' >&2; exit 1; }
+          test -x "$BT/apksigner" || { echo 'Android apksigner is unavailable.' >&2; exit 1; }
+          BADGING=$("$BT/aapt2" dump badging ChaiKatha.apk | sed -n '/^package:/p' | head -1)
+          PACKAGE=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          VERSION_CODE=$(printf '%s\n' "$BADGING" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p")
+          VERSION_NAME=$(printf '%s\n' "$BADGING" | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p")
+          CERT=$("$BT/apksigner" verify --print-certs ChaiKatha.apk | sed -n 's/^.*certificate SHA-256 digest: //p' | head -1 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+          [ "$PACKAGE" = 'in.kamss.chaikatha' ] || { echo "Unexpected package: $PACKAGE" >&2; exit 1; }
+          [ "$VERSION_NAME" = '3.0.73' ] || { echo "Unexpected versionName: $VERSION_NAME" >&2; exit 1; }
+          [ "$VERSION_CODE" = '1073' ] || { echo "Unexpected versionCode: $VERSION_CODE" >&2; exit 1; }
+          [ "$CERT" = 'ed631efc4a8314614364b5552c60cb157f11e38ed7daa6a1885afbc9d1fbe96e' ] || { echo 'Signing certificate mismatch; refusing release.' >&2; exit 1; }
+          echo "Release gates passed: $PACKAGE $VERSION_NAME ($VERSION_CODE), certificate $CERT"
+
+      - name: Publish the verified waiter update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create waiter-native-v73 ChaiKatha.apk \
+            --repo kamssofficial/chai-katha-counter \
+            --title 'Chai Katha waiter v73' \
+            --notes 'Native Android waiter release, version 3.0.73 (1073). Package and signing certificate verified in this workflow.'
+          gh api repos/kamssofficial/chai-katha-counter/releases/tags/waiter-native-v73 --jq '
+            if .draft or .prerelease then error("release is not eligible for the updater") else . end
+            | {release_url: .html_url,
+               apk_url: ([.assets[] | select(.name == "ChaiKatha.apk") | .browser_download_url][0]
+                         // error("ChaiKatha.apk asset is missing"))}
+          '
