@@ -1,0 +1,42 @@
+name: Build counter 0.1.25
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Fetch the counter page from the live site
+        run: node fetch-site.js
+      - name: Fix the local origin port
+        shell: pwsh
+        run: |
+          $s = Get-Content main.js -Raw
+          if (-not $s.Contains("server.listen(0, '127.0.0.1'")) { throw 'listen(0) marker not found' }
+          $s = $s.Replace("server.listen(0, '127.0.0.1'", "server.listen(41739, '127.0.0.1'")
+          $s = $s.Replace("server.on('error', reject);", "server.on('error', (e) => { if (e && e.code === 'EADDRINUSE') { setTimeout(() => { try { server.close(); } catch (x) {} try { server.listen(41739, '127.0.0.1'); } catch (x) {} }, 400); return; } reject(e); });")
+          Set-Content main.js -Value $s -NoNewline
+          $t = Get-Content main.js -Raw
+          if (-not $t.Contains('server.listen(41739')) { throw 'port patch did not apply' }
+          if (-not $t.Contains('EADDRINUSE')) { throw 'retry patch did not apply' }
+          Write-Host 'port patch applied and verified'
+      - name: Version 0.1.25
+        shell: pwsh
+        run: |
+          $j = Get-Content package.json -Raw | ConvertFrom-Json
+          $j.version = '0.1.25'
+          ($j | ConvertTo-Json -Depth 20) | Set-Content package.json
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($v -ne '0.1.25') { throw "version is $v" }
+          Write-Host "version $v"
+      - name: Install
+        run: npm install --no-audit --no-fund
+      - name: Build and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win --publish always
