@@ -150,7 +150,28 @@ const launch = (exe, feed) => spawn(exe, ['--remote-debugging-port=' + CDP_PORT]
 // Closing the main window does not quit this app: the warmed receipt window keeps
 // it alive, which is what keeps phone printing working. A graceful taskkill asks
 // every window of the process to close, which is the quit a person gets.
+// The app's own quit path, reachable only because the harness sets CK_TEST. Closing
+// the window does not quit this counter: the warmed receipt window keeps it alive.
+const askToQuit = async () => {
+  try {
+    const r = await fetch('http://127.0.0.1:41739/ck/quit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    const body = await r.text().catch(() => '');
+    out.quitRequest = { status: r.status, ok: r.ok, body: String(body).slice(0, 200) };
+    return r.ok;
+  } catch (e) {
+    out.quitRequest = { error: String((e && e.message) || e) };
+    return false;
+  }
+};
+// The app's own diagnostic log says whether the request ever reached it.
+const appDiagTail = () => {
+  const p = path.join(process.env.APPDATA || '', PKG_NAME, 'ck-diagnostic.log');
+  try { return { path: p, lines: fs.readFileSync(p, 'utf8').split(/\r?\n/).filter(Boolean).slice(-15) }; }
+  catch (e) { return { path: p, missing: true }; }
+};
 const closeApp = async (pid) => {
+  await askToQuit();
+  await sleep(2000);
   try { execFileSync('taskkill', ['/PID', String(pid)], { stdio: 'ignore' }); } catch (e) {}
   try {
     execFileSync('powershell', ['-NoProfile', '-Command',
@@ -241,6 +262,7 @@ const closeApp = async (pid) => {
     await closeViaPage(page);
     await sleep(3000);
     const closedBusy = (await closeApp(app.pid)) || (await waitGone(40000));
+    out.diagAfterBusyClose = appDiagTail();
     await sleep(5000);
     const afterBusy = exeVersion(exe);
     const log2 = readUpdateLog();
