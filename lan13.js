@@ -71,13 +71,17 @@ function start(opts) {
   const receiptFor = async (id, kind) => {
     const win = getWindow && getWindow();
     if (!win || win.isDestroyed()) return { error: 'counter window is not open' };
-    const js = `(function(){try{
+    const js = `(async function(){try{
       var id=${JSON.stringify(String(id))}, kind=${JSON.stringify(kind === 'kot' ? 'kot' : 'bill')};
       var o=(S.orders||[]).find(function(x){return x.id===id});
       if(!o) return {error:'bill not found on the counter'};
       if(typeof ckReceiptDocHTML!=='function') return {error:'receipt builder missing'};
       var p=billPayload(o, kind==='kot'?'kot':'bill');
       p.when=fmtD(orderSavedAt(o));
+      /* The receipt markup lives in #printArea, which prepareThermalPrint fills in. Without
+         this the document is the stylesheet plus an empty body and the printer gets a blank
+         slip - which is what every LAN print has produced until now. */
+      if(typeof prepareThermalPrint==='function') await prepareThermalPrint(p);
       var html=ckReceiptDocHTML(p);
       if(!html||typeof html!=='string') return {error:'receipt is empty'};
       return {html:html, shop:(S.settings&&S.settings.shopCode)||''};
