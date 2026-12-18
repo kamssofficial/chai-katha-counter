@@ -81,8 +81,13 @@ async function run(cfg) {
     return { shop: S.settings.shopCode, orders: S.orders.length };
   }, ORDER);
   rec(r, 'test shop and one bill seeded in the counter page', !!seeded, seeded);
+  // What the page hands the printer, before any table is open and after one is:
+  // that document is the paper, so its size is the whole question.
+  r.docLenHome = await page.evaluate(() => { try { return ckReceiptDocHTML().length; } catch (e) { return -1; } });
   await page.getByText('D1', { exact: true }).first().click().catch(() => {});
   await page.waitForTimeout(2000);
+  r.docLenTable = await page.evaluate(() => { try { return ckReceiptDocHTML().length; } catch (e) { return -1; } });
+  rec(r, 'receipt document measured with and without a table open', r.docLenHome > 0 && r.docLenTable > 0, { home: r.docLenHome, table: r.docLenTable });
 
   // first print after launch, with the printer file emptied first
   truncate();
