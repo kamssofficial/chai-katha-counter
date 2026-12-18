@@ -1,0 +1,50 @@
+name: Build counter 0.1.26 LAN
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Fetch the counter page from the live site
+        run: node fetch-site.js
+      - name: Fixed local port, LAN module, version, dependency
+        shell: pwsh
+        run: |
+          $s = Get-Content main.js -Raw
+          if (-not $s.Contains("server.listen(0, '127.0.0.1'")) { throw 'listen(0) marker not found' }
+          $s = $s.Replace("server.listen(0, '127.0.0.1'", "server.listen(41739, '127.0.0.1'")
+          $anchor = 'mainWindow.loadURL(APP_URL);'
+          if (-not $s.Contains($anchor)) { throw 'loadURL anchor not found' }
+          $lan = @'
+  let ckShop = '';
+  setTimeout(() => { try { mainWindow.webContents.executeJavaScript("(typeof S!=='undefined'&&S&&S.settings&&S.settings.shopCode)||''").then((v) => { ckShop = v || ''; }).catch(() => {}); } catch (e) {} }, 8000);
+  try { require('./lan.js').start({ app: app, getWindow: () => mainWindow, shop: () => ckShop, log: (m) => ckDiag(m) }); } catch (e) { ckDiag('lan start failed ' + ((e && e.message) || e)); }
+'@
+          $s = $s.Replace($anchor, $anchor + "`r`n" + $lan)
+          Set-Content main.js -Value $s -NoNewline
+          $t = Get-Content main.js -Raw
+          if (-not $t.Contains('server.listen(41739')) { throw 'port patch did not apply' }
+          if (-not $t.Contains("require('./lan.js')")) { throw 'lan require did not apply' }
+          $j = Get-Content package.json -Raw | ConvertFrom-Json
+          $j.version = '0.1.26'
+          $deps = [ordered]@{}
+          if ($j.dependencies) { $j.dependencies.PSObject.Properties | ForEach-Object { $deps[$_.Name] = $_.Value } }
+          $deps['bonjour-service'] = '^1.3.0'
+          $j.dependencies = [pscustomobject]$deps
+          ($j | ConvertTo-Json -Depth 20) | Set-Content package.json
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json)
+          if ($v.version -ne '0.1.26') { throw "version is $($v.version)" }
+          if (-not $v.dependencies.'bonjour-service') { throw 'bonjour-service missing from dependencies' }
+          Write-Host 'patched: port, lan, version 0.1.26, bonjour-service'
+      - name: Install
+        run: npm install --no-audit --no-fund
+      - name: Build and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win --publish always
