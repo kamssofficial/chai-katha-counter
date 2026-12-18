@@ -1,6 +1,6 @@
 name: LAN diag
 # Diagnostic only: pulls a counter that was already built by the candidate pipeline,
-# installs it and runs one print, so the receipt problem can be looked at in five
+# installs it and runs one print, so a receipt problem can be looked at in five
 # minutes instead of rebuilding. It has no publish job and writes nothing to the shop.
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ on:
       run_id:
         description: run id to pull dist-new from
         required: true
-        default: '50373160639'
+        default: '50378969608'
 permissions:
   contents: read
   actions: read
@@ -51,19 +51,83 @@ jobs:
           Add-Printer -Name CKTest -DriverName $drv -PortName $out -ErrorAction Stop
           rundll32 printui.dll,PrintUIEntry /y /n "CKTest"
           "CK_PRINT_FILE=$out" | Out-File -FilePath $env:GITHUB_ENV -Append
-          $printers = ((Get-Printer | Select-Object Name,DriverName,PortName | Format-Table | Out-String) -replace "\r?\n", ' ')
-          $drivers = ((Get-PrinterDriver | Select-Object -ExpandProperty Name) -join ', ')
           Write-Host "driver chosen: $drv"
-          Write-Host $printers
-          Write-Host "drivers on the image: $drivers"
-          Write-Host "::notice title=PRINTER::chosen=$drv | $printers | all drivers: $drivers"
+          Write-Host "::notice title=PRINTER::chosen=$drv | port=$out"
+      # The question this step answers: does a RAW job reach a file-port printer byte for
+      # byte, so ESC/POS can be tested without a real thermal printer on the runner?
+      - name: Can raw ESC/POS bytes reach the printer port
+        shell: pwsh
+        run: |
+          $f = "$env:RUNNER_TEMP\ck-out.prn"
+          [System.IO.File]::WriteAllBytes($f, [byte[]]@())
+          $src = @'
+using System;
+using System.Runtime.InteropServices;
+public class RawPrint {
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+  public class DOCINFOA {
+    [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;
+    [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;
+    [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;
+  }
+  [DllImport("winspool.Drv", EntryPoint="OpenPrinterW", SetLastError=true, CharSet=CharSet.Unicode)]
+  public static extern bool OpenPrinter(string src, out IntPtr hPrinter, IntPtr pd);
+  [DllImport("winspool.Drv", EntryPoint="ClosePrinter", SetLastError=true)]
+  public static extern bool ClosePrinter(IntPtr hPrinter);
+  [DllImport("winspool.Drv", EntryPoint="StartDocPrinterW", SetLastError=true, CharSet=CharSet.Unicode)]
+  public static extern bool StartDocPrinter(IntPtr hPrinter, int level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOA di);
+  [DllImport("winspool.Drv", EntryPoint="EndDocPrinter", SetLastError=true)]
+  public static extern bool EndDocPrinter(IntPtr hPrinter);
+  [DllImport("winspool.Drv", EntryPoint="StartPagePrinter", SetLastError=true)]
+  public static extern bool StartPagePrinter(IntPtr hPrinter);
+  [DllImport("winspool.Drv", EntryPoint="EndPagePrinter", SetLastError=true)]
+  public static extern bool EndPagePrinter(IntPtr hPrinter);
+  [DllImport("winspool.Drv", EntryPoint="WritePrinter", SetLastError=true)]
+  public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);
+  public static int Send(string printer, byte[] bytes) {
+    IntPtr h;
+    if (!OpenPrinter(printer, out h, IntPtr.Zero)) return -1;
+    DOCINFOA di = new DOCINFOA();
+    di.pDocName = "Chai Katha receipt";
+    di.pDataType = "RAW";
+    int written = 0;
+    if (StartDocPrinter(h, 1, di)) {
+      if (StartPagePrinter(h)) {
+        IntPtr p = Marshal.AllocCoTaskMem(bytes.Length);
+        Marshal.Copy(bytes, 0, p, bytes.Length);
+        if (!WritePrinter(h, p, bytes.Length, out written)) written = -2;
+        Marshal.FreeCoTaskMem(p);
+        EndPagePrinter(h);
+      }
+      EndDocPrinter(h);
+    }
+    ClosePrinter(h);
+    return written;
+  }
+}
+'@
+          Add-Type -TypeDefinition $src
+          $body = [System.Text.Encoding]::ASCII.GetBytes("CHAI KATHA TEST`r`nRAW ESC/POS`r`n")
+          $bytes = [byte[]](0x1B,0x40,0x1B,0x61,0x01) + $body + [byte[]](0x1B,0x64,0x03,0x1D,0x56,0x42,0x03)
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $n = [RawPrint]::Send('CKTest', $bytes)
+          $sw.Stop()
+          Start-Sleep -Seconds 4
+          $b = [System.IO.File]::ReadAllBytes($f)
+          $hex = if ($b.Length -gt 0) { (($b[0..([Math]::Min(79, $b.Length - 1))] | ForEach-Object { $_.ToString('x2') }) -join ' ') } else { '' }
+          $txt = [System.Text.Encoding]::ASCII.GetString($b) -replace "[^\x20-\x7e]", '.'
+          Write-Host "sent=$($bytes.Length) written=$n ms=$($sw.ElapsedMilliseconds) file=$($b.Length)"
+          Write-Host "hex: $hex"
+          Write-Host "ascii: $txt"
+          Write-Host "::notice title=RAWTEST::sent=$($bytes.Length) written=$n ms=$($sw.ElapsedMilliseconds) file=$($b.Length) ascii=$txt"
       - name: Run the diagnostic print
         shell: pwsh
         env:
           CK_PROFILE: ${{ runner.temp }}\ck-profile
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: |
           npm init -y | Out-Null
-          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+          npm install playwright@1.49.0 --ignore-scripts --no-audit --no-fund | Out-Null
           node lan-diag1.mjs
       - name: Print file size at the end
         if: always()
@@ -73,5 +137,4 @@ jobs:
           if (Test-Path $f) {
             $b = [System.IO.File]::ReadAllBytes($f)
             Write-Host "print file bytes: $($b.Length)"
-            Write-Host ("first bytes: " + ([System.Text.Encoding]::ASCII.GetString($b[0..([Math]::Min(80,$b.Length-1))]) -replace '[^\x20-\x7e]','.'))
           } else { Write-Host 'no print file' }
