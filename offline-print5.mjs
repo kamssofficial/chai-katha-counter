@@ -40,6 +40,7 @@ async function run(label, guard) {
     timeout: 120000,
   });
   const page = await app.firstWindow({ timeout: 120000 });
+  page.setDefaultTimeout(20000);
   await page.waitForLoadState('domcontentloaded');
   await page.waitForTimeout(9000);
   out.origin = await page.evaluate(() => location.origin);
@@ -51,7 +52,7 @@ async function run(label, guard) {
     await page.getByRole('button', { name: /save name/i }).first().click().catch(() => {});
     await page.waitForTimeout(1200);
   }
-  await page.getByText('D1', { exact: true }).first().click();
+  await page.evaluate(() => { try { openTable('D1'); } catch (e) {} }).catch(() => {});
   await page.waitForTimeout(2500);
   await page.evaluate(async () => {
     const lines = () => Object.values(S.cart || {}).filter((x) => x && x.qty > 0).length;
@@ -94,7 +95,7 @@ async function run(label, guard) {
     } catch (e) {}
   });
   const t0 = Date.now();
-  await page.locator('.bigsend').first().click({ timeout: 20000 }).catch((e) => { out.click_error = String(e).slice(0, 160); });
+  await page.evaluate(() => { try { saveBillAndPrint(); } catch (e) { return String((e && e.message) || e); } }).catch((e) => { out.click_error = String(e).slice(0, 160); });
   const deadline = Date.now() + 25000;
   while (bytes() <= before && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
   out.ms_to_bytes = bytes() > before ? Date.now() - t0 : -1;

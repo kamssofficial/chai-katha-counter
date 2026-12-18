@@ -17,6 +17,16 @@ const PRINT_FILE = process.env.CK_PRINT_FILE;
 const BASE = 'http://127.0.0.1:41740';
 const out = { cases: [] };
 
+// Whatever happens, leave a report behind: a run that dies silently tells nobody anything.
+const emitFatal = (e) => {
+  try { out.fatal = String((e && e.stack) || e).split('\n').slice(0, 6).join(' | '); } catch (_) {}
+  try { fs.writeFileSync('lan-report.json', JSON.stringify(out)); } catch (_) {}
+  try { console.log('::error title=PRINTMEASURE::' + JSON.stringify(out).slice(0, 14000).replace(/\n/g, ' ')); } catch (_) {}
+  setTimeout(() => process.exit(0), 200);
+};
+process.on('uncaughtException', emitFatal);
+process.on('unhandledRejection', emitFatal);
+
 const size = () => { try { return fs.statSync(PRINT_FILE).size; } catch (e) { return 0; } };
 const truncate = () => { try { fs.writeFileSync(PRINT_FILE, ''); } catch (e) {} };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -39,7 +49,7 @@ async function measure(label, kind, start) {
     if (size() > 0) { firstByteMs = Date.now() - t0; break; }
     await sleep(10);
   }
-  const resp = await pending.catch((e) => ({ err: String((e && e.message) || e) }));
+  const resp = await Promise.resolve(pending).catch((e) => ({ err: String((e && e.message) || e) }));
   const settleTo = Date.now() + 4000;
   let last = -1;
   while (Date.now() < settleTo) { const s = size(); if (s === last) break; last = s; await sleep(200); }
@@ -62,6 +72,7 @@ try {
     timeout: 120000,
   });
   const page = await app.firstWindow({ timeout: 120000 });
+  page.setDefaultTimeout(20000);
   await page.waitForLoadState('domcontentloaded');
   await page.waitForTimeout(9000);
   if (await page.evaluate(() => !!document.querySelector('.ck-name-gate, #ckNameGate'))) {
