@@ -1,3 +1,5 @@
+// Runs as an ES module: the repo's package.json declares type module, so require()
+// is not available here. Imports only.
 // Does a counter on an older build pick up the feed build by itself, and does an
 // open bill stop the install until the next close?
 //
@@ -15,11 +17,11 @@
 //   CK_APP_NAME  product name, default "Chai Katha Counter"
 //   CK_PKG_NAME  package name, default "chai-katha-counter" (the userData folder name)
 
-const fs = require('fs');
-const path = require('path');
-const http = require('http');
-const os = require('os');
-const { execFileSync, spawn } = require('child_process');
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import os from 'node:os';
+import { execFileSync, spawn } from 'node:child_process';
 
 // Whatever happens, leave a report behind. A run that dies without one tells
 // nobody why it died, which is what happened the first time this test ran.
@@ -34,7 +36,7 @@ process.on('uncaughtException', (e) => bail('uncaught: ' + String((e && e.stack)
 process.on('unhandledRejection', (e) => bail('unhandled rejection: ' + String((e && e.stack) || e)));
 
 let chromium = null;
-try { chromium = require('playwright').chromium; } catch (e) { bail('playwright is not installed in the job', { error: String((e && e.message) || e) }); }
+try { chromium = (await import('playwright')).chromium; } catch (e) { bail('playwright is not installed in the job', { error: String((e && e.message) || e) }); }
 
 const DIST_OLD = process.env.CK_DIST_OLD || 'dist-old';
 const DIST_NEW = process.env.CK_DIST_NEW || 'dist-new';
@@ -122,6 +124,23 @@ const serveFeed = () => new Promise((resolve) => {
   server.listen(FEED_PORT, '127.0.0.1', () => resolve(server));
 });
 
+// Closing the window from inside the page is the close a person does, and it is
+// the one that reliably reaches before-quit. CloseMainWindow left the app running
+// on this runner.
+const closeViaPage = async (p) => {
+  try { await p.evaluate(() => window.close()); return true; } catch (e) { return false; }
+};
+const waitGone = async (ms) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    let n = 0;
+    try { n = Number(execFileSync('powershell', ['-NoProfile', '-Command',
+      `@(Get-Process -Name '${APP_NAME}' -ErrorAction SilentlyContinue).Count`], { encoding: 'utf8' }).trim()); } catch (e) { n = 0; }
+    if (!n) return true;
+    await sleep(1500);
+  }
+  return false;
+};
 const launch = (exe, feed) => spawn(exe, ['--remote-debugging-port=' + CDP_PORT], {
   env: Object.assign({}, process.env, { CK_UPDATE_FEED: feed, CK_TEST: '1' }),
   detached: false,
@@ -212,7 +231,9 @@ const closeApp = async () => {
     if (!opened.ok) return fail('could not open a bill to test the deferral', opened);
     await sleep(6000); // let the page report its state to the shell
 
-    const closedBusy = await closeApp();
+    await closeViaPage(page);
+    await sleep(3000);
+    const closedBusy = (await closeApp()) || (await waitGone(40000));
     await sleep(5000);
     const afterBusy = exeVersion(exe);
     const log2 = readUpdateLog();
@@ -228,7 +249,17 @@ const closeApp = async () => {
     const log3 = await waitForLog('downloaded ' + newV, 240000);
     step('downloaded again', { ready: log3.text.indexOf('downloaded ' + newV) >= 0 });
     await sleep(4000);
-    const closedClean = await closeApp();
+    let page2 = null;
+    try {
+      for (let i = 0; i < 45; i++) { try { const r = await fetch('http://127.0.0.1:' + CDP_PORT + '/json/version'); if (r.ok) break; } catch (e) {} await sleep(2000); }
+      const b2 = await chromium.connectOverCDP('http://127.0.0.1:' + CDP_PORT);
+      const c2 = b2.contexts()[0];
+      const ps2 = c2.pages();
+      page2 = ps2.find((p) => (p.url() || '').indexOf('41739') >= 0) || ps2[0] || null;
+    } catch (e) {}
+    if (page2) await closeViaPage(page2);
+    await sleep(3000);
+    const closedClean = (await closeApp()) || (await waitGone(40000));
     step('closed with nothing open', { closedClean });
     let afterVersion = '';
     for (let i = 0; i < 40; i++) {
