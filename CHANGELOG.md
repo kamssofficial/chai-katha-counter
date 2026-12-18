@@ -152,3 +152,41 @@ pins the artifact name in `build.win.artifactName`.
 
 Rewrote how the receipt is rendered. It printed blank slips. Reverted in 0.1.37; the rule since
 then is that the receipt markup itself does not change, only how it reaches the printer.
+
+## 0.1.51 - the receipt prints on paper again
+
+Published. Feed serves this version, tag v0.1.51.
+
+What changed since 0.1.49: one thing, in `lan13.js`. Before printing, the receipt document's body
+is wrapped in `#printArea`, and that container is forced visible.
+
+Why: the page's `prepareThermalPrint` injects a thermal CSS block into the receipt document, and
+inside it there is a print rule that hides every body child except `#printArea` - because on the
+page the receipt really does live inside `#printArea`. The document the shell prints is built from
+the order, so its markup sat straight in body with no such container, and every print came out
+blank: the printer received 927 bytes for a 9,369-byte receipt.
+
+Measured on the same document: with that block and no wrapper the PDF is 1,029 bytes and empty;
+wrapped, the same markup prints 47,789 bytes with the shop name, the table, the item, the
+quantity, the price, the total and the address on it.
+
+Gate on the Windows runner, page 876, file-port printer, network dead:
+
+- bill cold: first byte 1,979 ms, print call 1,288 ms, 49,344 bytes
+- bill warm: print call 357 ms and 354 ms, 50,345 bytes
+- KOT cold: first byte 1,962 ms, print call 334 ms, 10,466 bytes
+- KOT warm: print call 323 ms, 10,466 bytes
+- the counter's own Print bill: first byte 2,497 ms, 52,970 bytes
+
+Automatic update, quiet hour, on an installed 0.1.49 pointed at a local 0.1.51: downloaded by
+itself; closed with a bill open -> "install deferred, view" and still 0.1.49.0; then the quiet
+hour -> "quiet hour: installing 0.1.51" -> installed 0.1.51.0.
+
+0.1.50 was built and proved for updates but never published: the feed went from 0.1.49 straight
+to this build, which is the path the shop's counters take.
+
+Two notes on this run. The in-run feed check reported FEEDMISSING even though the release was
+created and serves the right file, so the feed was verified by hand instead: the sha512 of the
+downloaded installer matches latest.yml. And `lan-diag1.yml` was added: a dispatch-only workflow
+that pulls a counter already built by an earlier run and prints it two ways, so a print problem
+costs five minutes instead of a twenty-minute rebuild. It has no publish job.
