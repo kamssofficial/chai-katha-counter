@@ -1,0 +1,284 @@
+// Runs as an ES module: the repo's package.json declares type module, so require()
+// is not available here. Imports only.
+// Does a counter on an older build pick up the feed build by itself, and does an
+// open bill stop the install until the next close?
+//
+// This runs on a Windows runner. It installs an older build of the counter, points
+// that build at a local copy of a newer build (the shell honours CK_UPDATE_FEED for
+// exactly this), and then watches what happens without touching anything:
+//   1. the older build must download the newer one by itself and say so in its log;
+//   2. closing it with a bill open must NOT install (the installed version must stay
+//      the old one, and the log must say the install was deferred);
+//   3. closing it with nothing open must install and relaunch on the new version.
+//
+// Env:
+//   CK_DIST_OLD  folder with the older build's installer and latest.yml (the build under test)
+//   CK_DIST_NEW  folder with the newer build's installer and latest.yml (the feed it must reach)
+//   CK_APP_NAME  product name, default "Chai Katha Counter"
+//   CK_PKG_NAME  package name, default "chai-katha-counter" (the userData folder name)
+
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import os from 'node:os';
+import { execFileSync, spawn } from 'node:child_process';
+
+// Whatever happens, leave a report behind. A run that dies without one tells
+// nobody why it died, which is what happened the first time this test ran.
+const bail = (why, detail) => {
+  const out = { ok: false, error: why, errorDetail: detail || null, at: new Date().toISOString() };
+  try { fs.writeFileSync('updater-report.json', JSON.stringify(out, null, 1)); } catch (e) {}
+  try { console.log('::error title=UPDATERREPORT::' + JSON.stringify(out).replace(/\n/g, ' ')); } catch (e) {}
+  console.error('UPDATER TEST STOPPED: ' + why + ' ' + JSON.stringify(detail || {}));
+  process.exit(1);
+};
+process.on('uncaughtException', (e) => bail('uncaught: ' + String((e && e.stack) || e)));
+process.on('unhandledRejection', (e) => bail('unhandled rejection: ' + String((e && e.stack) || e)));
+
+let chromium = null;
+try { chromium = (await import('playwright')).chromium; } catch (e) { bail('playwright is not installed in the job', { error: String((e && e.message) || e) }); }
+
+const DIST_OLD = process.env.CK_DIST_OLD || 'dist-old';
+const DIST_NEW = process.env.CK_DIST_NEW || 'dist-new';
+const APP_NAME = process.env.CK_APP_NAME || 'Chai Katha Counter';
+const PKG_NAME = process.env.CK_PKG_NAME || 'chai-katha-counter';
+const FEED_PORT = 41880;
+const CDP_PORT = 9333;
+
+const out = { startedAt: new Date().toISOString(), steps: [], ok: false };
+const step = (name, detail) => { out.steps.push(Object.assign({ name, at: Date.now() }, detail || {})); console.log('STEP', name, JSON.stringify(detail || {})); };
+const fail = (why, detail) => { out.error = why; if (detail) out.errorDetail = detail; console.error('FAILED', why, JSON.stringify(detail || {})); finish(); };
+const finish = () => {
+  out.finishedAt = new Date().toISOString();
+  try { fs.writeFileSync('updater-report.json', JSON.stringify(out, null, 1)); } catch (e) {}
+  console.log('UPDATERREPORT ' + JSON.stringify(out));
+  try { console.log('::error title=UPDATERREPORT::' + JSON.stringify(out).slice(0, 12000).replace(/\n/g, ' ')); } catch (e) {}
+  process.exit(out.ok ? 0 : 1);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const versionOfYml = (dir) => {
+  const t = fs.readFileSync(path.join(dir, 'latest.yml'), 'utf8');
+  const m = t.match(/^version:\s*(.+)$/m);
+  if (!m) throw new Error('no version in ' + dir + '/latest.yml');
+  return m[1].trim();
+};
+
+const findInstalledExe = () => {
+  const roots = [
+    path.join(process.env.LOCALAPPDATA || '', 'Programs'),
+    path.join(process.env.LOCALAPPDATA || '', 'Programs', APP_NAME),
+    path.join(process.env.PROGRAMFILES || '', APP_NAME),
+  ];
+  for (const root of roots) {
+    const direct = path.join(root, APP_NAME + '.exe');
+    if (fs.existsSync(direct)) return direct;
+    if (!fs.existsSync(root)) continue;
+    for (const d of fs.readdirSync(root)) {
+      const p = path.join(root, d, APP_NAME + '.exe');
+      if (fs.existsSync(p)) return p;
+    }
+  }
+  return '';
+};
+
+const exeVersion = (exe) => {
+  try {
+    const v = execFileSync('powershell', ['-NoProfile', '-Command',
+      `(Get-Item -LiteralPath '${exe}').VersionInfo.ProductVersion`], { encoding: 'utf8' }).trim();
+    return v;
+  } catch (e) { return ''; }
+};
+
+const updateLogPaths = () => {
+  const appdata = process.env.APPDATA || '';
+  return [
+    path.join(appdata, PKG_NAME, 'ck-update.log'),
+    path.join(appdata, APP_NAME, 'ck-update.log'),
+  ];
+};
+
+const readUpdateLog = () => {
+  for (const p of updateLogPaths()) { try { return { path: p, text: fs.readFileSync(p, 'utf8') }; } catch (e) {} }
+  return { path: '', text: '' };
+};
+
+const waitForLog = async (needle, ms) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const l = readUpdateLog();
+    if (l.text.indexOf(needle) >= 0) return l;
+    await sleep(2000);
+  }
+  return readUpdateLog();
+};
+
+const serveFeed = () => new Promise((resolve) => {
+  const server = http.createServer((req, res) => {
+    const name = decodeURIComponent((req.url || '/').split('?')[0]).replace(/^\/+/, '');
+    const p = path.join(DIST_NEW, name);
+    if (!name || !fs.existsSync(p) || !fs.statSync(p).isFile()) { res.writeHead(404); res.end('no'); return; }
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fs.statSync(p).size });
+    fs.createReadStream(p).pipe(res);
+  });
+  server.listen(FEED_PORT, '127.0.0.1', () => resolve(server));
+});
+
+// Closing the window from inside the page is the close a person does, and it is
+// the one that reliably reaches before-quit. CloseMainWindow left the app running
+// on this runner.
+const closeViaPage = async (p) => {
+  try { await p.evaluate(() => window.close()); return true; } catch (e) { return false; }
+};
+const waitGone = async (ms) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    let n = 0;
+    try { n = Number(execFileSync('powershell', ['-NoProfile', '-Command',
+      `@(Get-Process -Name '${APP_NAME}' -ErrorAction SilentlyContinue).Count`], { encoding: 'utf8' }).trim()); } catch (e) { n = 0; }
+    if (!n) return true;
+    await sleep(1500);
+  }
+  return false;
+};
+const launch = (exe, feed) => spawn(exe, ['--remote-debugging-port=' + CDP_PORT], {
+  env: Object.assign({}, process.env, { CK_UPDATE_FEED: feed, CK_TEST: '1' }),
+  detached: false,
+  stdio: 'ignore',
+});
+
+const closeApp = async () => {
+  try {
+    execFileSync('powershell', ['-NoProfile', '-Command',
+      `Get-Process -Name '${APP_NAME}' -ErrorAction SilentlyContinue | ForEach-Object { $_.CloseMainWindow() | Out-Null }`]);
+  } catch (e) {}
+  const t0 = Date.now();
+  while (Date.now() - t0 < 60000) {
+    let n = 0;
+    try { n = Number(execFileSync('powershell', ['-NoProfile', '-Command',
+      `@(Get-Process -Name '${APP_NAME}' -ErrorAction SilentlyContinue).Count`], { encoding: 'utf8' }).trim()); } catch (e) { n = 0; }
+    if (!n) return true;
+    await sleep(1500);
+  }
+  return false;
+};
+
+(async () => {
+  try {
+    const oldV = versionOfYml(DIST_OLD);
+    const newV = versionOfYml(DIST_NEW);
+    step('versions', { oldV, newV });
+    if (!(oldV !== newV)) return fail('the two builds carry the same version');
+
+    const server = await serveFeed();
+    step('feed serving', { port: FEED_PORT, dir: DIST_NEW });
+
+    const oldExe = path.join(DIST_OLD, (fs.readdirSync(DIST_OLD).find((f) => /\.exe$/i.test(f)) || ''));
+    if (!fs.existsSync(oldExe)) return fail('no installer in ' + DIST_OLD);
+    step('installing older build', { installer: path.basename(oldExe) });
+    execFileSync('powershell', ['-NoProfile', '-Command',
+      `Start-Process -FilePath '${oldExe}' -ArgumentList '/S' -Wait`], { stdio: 'ignore' });
+
+    let exe = process.env.CK_EXE || '';
+    for (let i = 0; i < 20 && !exe; i++) { exe = findInstalledExe(); if (!exe) await sleep(1500); }
+    if (!exe) return fail('the older build did not install where expected');
+    if (!fs.existsSync(exe)) return fail('the installed exe path does not exist', { exe });
+    const installedBefore = exeVersion(exe);
+    step('installed', { exe, version: installedBefore });
+    if (!installedBefore.startsWith(oldV)) return fail('installed version does not match the old build', { installedBefore, oldV });
+
+    // 1. it must find and download the newer build by itself
+    const app = launch(exe, `http://127.0.0.1:${FEED_PORT}`);
+    step('launched older build', { pid: app.pid });
+    const log1 = await waitForLog('downloaded ' + newV, 240000);
+    const gotReady = log1.text.indexOf('downloaded ' + newV) >= 0;
+    step('background download', { ready: gotReady, logPath: log1.path, tail: log1.text.split('\n').slice(-6) });
+    if (!gotReady) return fail('the older build never downloaded the newer one by itself', { log: log1.text.split('\n').slice(-12) });
+
+    // 2. a bill open must stop the install
+    let browser = null;
+    let page = null;
+    try {
+      for (let i = 0; i < 45; i++) {
+        try { const r = await fetch('http://127.0.0.1:' + CDP_PORT + '/json/version'); if (r.ok) break; } catch (e) {}
+        await sleep(2000);
+      }
+      browser = await chromium.connectOverCDP('http://127.0.0.1:' + CDP_PORT);
+      const ctx = browser.contexts()[0];
+      const pages = ctx.pages();
+      page = pages.find((p) => (p.url() || '').indexOf('41739') >= 0) || pages[0] || (await ctx.waitForEvent('page', { timeout: 60000 }));
+      // The POS asks before it closes with a bill open. Answer it the way the person
+      // at the counter would, otherwise the app never reaches the quit it is testing.
+      page.on('dialog', async (d) => { try { out.dialogs = (out.dialogs || []).concat([{ type: d.type(), message: String(d.message() || '').slice(0, 200) }]); await d.accept(); } catch (e) {} });
+      await page.waitForLoadState('domcontentloaded').catch(() => {});
+      await page.waitForTimeout(9000);
+      if (await page.evaluate(() => !!document.querySelector('.ck-name-gate, #ckNameGate'))) {
+        await page.locator('input').first().fill('Test Counter').catch(() => {});
+        await page.getByRole('button', { name: /save name/i }).first().click().catch(() => {});
+        await page.waitForTimeout(2000);
+      }
+    } catch (e) { return fail('could not attach to the counter window', { error: String(e && e.message || e) }); }
+    const opened = await page.evaluate(async () => {
+      try {
+        const tiles = Array.from(document.querySelectorAll('[onclick*="openTable"], .tile, .table-tile'));
+        const first = tiles[0];
+        if (!first) return { ok: false, why: 'no table tile' };
+        first.click();
+        await new Promise((r) => setTimeout(r, 1500));
+        const view = (typeof S !== 'undefined' && S && S.view) || '';
+        const why = (typeof window.__ckBusyWhy === 'function') ? window.__ckBusyWhy() : 'no-bridge';
+        return { ok: view !== 'home', view, why };
+      } catch (e) { return { ok: false, why: String(e && e.message || e) }; }
+    });
+    step('opened a bill', opened);
+    if (!opened.ok) return fail('could not open a bill to test the deferral', opened);
+    await sleep(6000); // let the page report its state to the shell
+
+    await closeViaPage(page);
+    await sleep(3000);
+    const closedBusy = (await closeApp()) || (await waitGone(40000));
+    await sleep(5000);
+    const afterBusy = exeVersion(exe);
+    const log2 = readUpdateLog();
+    const deferred = log2.text.indexOf('install deferred') >= 0;
+    step('closed with a bill open', { closedBusy, versionAfter: afterBusy, deferred, tail: log2.text.split('\n').slice(-8) });
+    if (!closedBusy) return fail('the counter did not close while a bill was open');
+    if (!deferred) return fail('the shell did not say it deferred the install', { log: log2.text.split('\n').slice(-12) });
+    if (!afterBusy.startsWith(oldV)) return fail('the update installed while a bill was open', { afterBusy });
+
+    // 3. closing with nothing open must install the newer build
+    const app2 = launch(exe, `http://127.0.0.1:${FEED_PORT}`);
+    step('relaunched', { pid: app2.pid });
+    const log3 = await waitForLog('downloaded ' + newV, 240000);
+    step('downloaded again', { ready: log3.text.indexOf('downloaded ' + newV) >= 0 });
+    await sleep(4000);
+    let page2 = null;
+    try {
+      for (let i = 0; i < 45; i++) { try { const r = await fetch('http://127.0.0.1:' + CDP_PORT + '/json/version'); if (r.ok) break; } catch (e) {} await sleep(2000); }
+      const b2 = await chromium.connectOverCDP('http://127.0.0.1:' + CDP_PORT);
+      const c2 = b2.contexts()[0];
+      const ps2 = c2.pages();
+      page2 = ps2.find((p) => (p.url() || '').indexOf('41739') >= 0) || ps2[0] || null;
+    } catch (e) {}
+    if (page2) await closeViaPage(page2);
+    await sleep(3000);
+    const closedClean = (await closeApp()) || (await waitGone(40000));
+    step('closed with nothing open', { closedClean });
+    let afterVersion = '';
+    for (let i = 0; i < 40; i++) {
+      afterVersion = exeVersion(exe);
+      if (afterVersion.startsWith(newV)) break;
+      await sleep(3000);
+    }
+    const log4 = readUpdateLog();
+    step('installed version', { afterVersion, expected: newV, logTail: log4.text.split('\n').slice(-10) });
+    if (!afterVersion.startsWith(newV)) return fail('the newer build did not install on a clean close', { afterVersion, expected: newV });
+
+    out.ok = true;
+    out.pass = { downloaded_by_itself: true, deferred_while_bill_open: true, installed_on_clean_close: true, from: oldV, to: newV };
+    try { server.close(); } catch (e) {}
+    finish();
+  } catch (e) {
+    fail('threw: ' + String(e && e.stack || e));
+  }
+})();
