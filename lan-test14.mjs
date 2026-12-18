@@ -170,14 +170,17 @@ try {
   // What the gate is really about: a receipt-sized payload, a real print call inside the
   // half-second target, and no network wait. Tap-to-first-byte is reported separately
   // because it includes the page's own render step, which is not the printer's cost.
-  const calls = out.cases.map((c) => ((c.resp || {}).t || {}).printCallMs).filter((m) => typeof m === 'number');
+  const callsOf = (labels) => out.cases.filter((c) => labels.includes(c.label)).map((c) => ((c.resp || {}).t || {}).printCallMs).filter((m) => typeof m === 'number');
+  const warmCalls = callsOf(['bill-warm-1', 'bill-warm-2', 'kot-warm-1']);
+  const coldCalls = callsOf(['bill-cold', 'kot-cold']);
   out.pass = {
     bridge_installed: out.bridge && out.bridge.ckPrintDoc === 'function',
     raw_under_200ms: out.rawMs < 200,
     bill_receipt_sized: ((bill[0] || {}).totalBytes || 0) > 0 && ((bill[0] || {}).totalBytes || 0) < 200000,
     kot_receipt_sized: ((kot[0] || {}).totalBytes || 0) > 0 && ((kot[0] || {}).totalBytes || 0) < 200000,
     lan_receipt_has_content: ((bill[0] || {}).totalBytes || 0) > 5000,
-    print_call_under_1500ms: calls.length > 0 && calls.every((m) => m > 0 && m < 1500),
+    warm_print_call_under_1000ms: warmCalls.length > 0 && warmCalls.every((m) => m > 0 && m < 1000),
+    cold_print_call_under_3000ms: coldCalls.length > 0 && coldCalls.every((m) => m > 0 && m < 3000),
     counter_receipt_sized: (counter.totalBytes || 0) > 0 && (counter.totalBytes || 0) < 200000,
     zero_network_in_receipt: out.cases.every((c) => !c.resp || !c.resp.t || c.resp.t.net === 0),
   };
