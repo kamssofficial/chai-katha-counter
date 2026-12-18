@@ -1,6 +1,11 @@
 // Downloads the counter page from the public site into site/ at build time, so this
 // repo carries only the shell. The page itself is public: it is the same file the
 // shop's browser loads today.
+//
+// 0.1.40: app.js and app.css are fetched through the SAME versioned URLs the page
+// itself uses (?v=<version from version.json>). Asking for the bare /app.js got an
+// old copy out of the CDN edge cache - the receipt document it built was 1.75 MB
+// of inlined CSS, which is what made every print take seconds.
 const BASE = process.env.CK_SITE || 'https://chaikathaapp.kamss.in/';
 const FILES = [
   "app.css",
@@ -35,15 +40,29 @@ const FILES = [
 const fs = require('fs');
 const path = require('path');
 (async () => {
+  // the page's own version, so the assets are asked for exactly as the page asks
+  const vr = await fetch(BASE + 'version.json', { cache: 'no-store' });
+  if (!vr.ok) throw new Error('fetch failed version.json ' + vr.status);
+  const vj = await vr.json();
+  const V = String(vj.version || '');
+  if (!V) throw new Error('version.json carries no version');
+  console.log('page version ' + V);
   for (const f of FILES) {
-    const url = BASE + f;
+    const versioned = (f === 'app.js' || f === 'app.css') ? ('?v=' + V) : '';
+    const url = BASE + f + versioned;
     const r = await fetch(url, { cache: 'no-store' });
     if (!r.ok) throw new Error('fetch failed ' + url + ' ' + r.status);
     const buf = Buffer.from(await r.arrayBuffer());
     const out = path.join('site', f);
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, buf);
-    console.log('site/' + f + ' ' + buf.length);
+    console.log('site/' + f + ' ' + buf.length + (versioned ? ' (' + versioned + ')' : ''));
   }
+  // Refuse to build a shell around a page older than the one that fixed the receipt:
+  // its ckReceiptDocHTML inlined every stylesheet rule and printing took seconds.
+  const js = fs.readFileSync(path.join('site', 'app.js'), 'utf8');
+  if (!js.includes('keepSel')) throw new Error('the fetched app.js is older than page 852 (no receipt CSS filter) - refusing to build');
+  const vm = js.match(/APP_VERSION\s*=\s*['"]?(\d+)/);
+  console.log('bundled page app version marker: ' + (vm ? vm[1] : 'not found'));
   console.log('done ' + FILES.length + ' files');
 })().catch((e) => { console.error(e); process.exit(1); });

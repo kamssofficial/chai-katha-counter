@@ -108,18 +108,25 @@ try {
   out.raw = raw;
   out.rawMs = raw.map((r) => r.ms).sort((a, b) => a - b)[1];
 
+  // every print gets its own bill, or the printed-id marker answers it as already printed
+  const newOrder = async (id) => { try { await j('POST', '/ck/data/order', { order: Object.assign({}, ORDER, { id: id, updatedAt: 1000 }) }); } catch (e) {} };
+
   // 2. bill over LAN, cold then warm
   await measure('bill-cold', 'bill', () => j('POST', '/ck/print', { id: 'lan-lat-1', kind: 'bill' }));
   await sleep(1500);
-  await measure('bill-warm-1', 'bill', () => j('POST', '/ck/print', { id: 'lan-lat-1', kind: 'bill' }));
+  await newOrder('lan-lat-2');
+  await measure('bill-warm-1', 'bill', () => j('POST', '/ck/print', { id: 'lan-lat-2', kind: 'bill' }));
   await sleep(1500);
-  await measure('bill-warm-2', 'bill', () => j('POST', '/ck/print', { id: 'lan-lat-1', kind: 'bill' }));
+  await newOrder('lan-lat-3');
+  await measure('bill-warm-2', 'bill', () => j('POST', '/ck/print', { id: 'lan-lat-3', kind: 'bill' }));
 
   // 3. KOT over LAN, cold then warm
   await sleep(1500);
-  await measure('kot-cold', 'kot', () => j('POST', '/ck/print', { id: 'lan-lat-1', kind: 'kot' }));
+  await newOrder('lan-kot-1');
+  await measure('kot-cold', 'kot', () => j('POST', '/ck/print', { id: 'lan-kot-1', kind: 'kot' }));
   await sleep(1500);
-  await measure('kot-warm-1', 'kot', () => j('POST', '/ck/print', { id: 'lan-lat-1', kind: 'kot' }));
+  await newOrder('lan-kot-2');
+  await measure('kot-warm-1', 'kot', () => j('POST', '/ck/print', { id: 'lan-kot-2', kind: 'kot' }));
 
   // 4. the counter's own Print bill: the page builds the receipt and hands it to the shell
   await page.evaluate((order) => {
