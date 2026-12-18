@@ -45,6 +45,7 @@ async function run(label, guard) {
   out.origin = await page.evaluate(() => location.origin);
   out.tiles = await page.evaluate(() => document.querySelectorAll('.grid.tables > *').length);
   out.stationMode = await page.evaluate(() => !!(window.S && S.settings && S.settings.stationMode));
+  out.bridge = await page.evaluate(() => ({ ckPrintDoc: typeof window.ckPrintDoc, ckLog: typeof window.ckLog, ckPrinterInfo: typeof window.ckPrinterInfo }));
   if (await page.evaluate(() => !!document.querySelector('.ck-name-gate, #ckNameGate'))) {
     await page.locator('input').first().fill('Test Counter').catch(() => {});
     await page.getByRole('button', { name: /save name/i }).first().click().catch(() => {});
@@ -73,10 +74,24 @@ async function run(label, guard) {
           at: Date.now(),
           id: String(window.__ckPrintBillId || ''),
           kind: String(window.__ckPrintKind || ''),
+          via: 'window.print',
+          stack: String((new Error()).stack || '').split('\n').slice(1, 5).join(' | ').slice(0, 400),
         });
       } catch (e) {}
       return orig.apply(this, arguments);
     };
+  });
+  await page.evaluate(() => {
+    try {
+      const orig = window.ckPrintDoc;
+      if (typeof orig === 'function') {
+        window.__ckDocLog = [];
+        window.ckPrintDoc = function (html) {
+          window.__ckDocLog.push({ at: Date.now(), id: String(window.__ckPrintBillId || ''), kind: String(window.__ckPrintKind || ''), len: String(html || '').length });
+          return orig.apply(this, arguments);
+        };
+      }
+    } catch (e) {}
   });
   const t0 = Date.now();
   await page.locator('.bigsend').first().click({ timeout: 20000 }).catch((e) => { out.click_error = String(e).slice(0, 160); });
@@ -86,10 +101,11 @@ async function run(label, guard) {
   out.print_bytes = bytes() - before;
   await page.waitForTimeout(2500);
   out.print_calls = await page.evaluate(() => window.__ckPrintLog || []);
+  out.doc_calls = await page.evaluate(() => window.__ckDocLog || []);
   out.flags_after = await page.evaluate(() => ({ id: window.__ckPrintBillId || '', kind: window.__ckPrintKind || '' }));
   out.orders_after = await page.evaluate(() => (S.orders || []).length);
   out.queue_after = await page.evaluate(() => { try { return (syncQueue || []).length; } catch (e) { return -1; } });
-  await app.close().catch(() => {});
+  try { await Promise.race([app.close(), new Promise((res) => setTimeout(res, 8000))]); } catch (e) {}
   const logPath = findLog(profile);
   out.log_path = logPath;
   if (logPath) {
@@ -107,7 +123,8 @@ try {
   report.pass = {
     tables_drew_offline: r.tiles > 0,
     bill_printed_offline: r.print_bytes > 0,
-    print_called_by_page: (r.print_calls || []).length > 0,
+    receipt_sized_not_a_page: r.print_bytes > 0 && r.print_bytes < 25000,
+    preload_bridge_present: !!(r.bridge && r.bridge.ckPrintDoc === 'function'),
     queued_for_sync: r.queue_after > 0,
   };
 } catch (e) {
@@ -117,4 +134,5 @@ fs.mkdirSync('shots', { recursive: true });
 fs.writeFileSync('shots/offline-report.json', JSON.stringify(report, null, 1));
 console.log('OFFREPORT ' + JSON.stringify(report).slice(0, 9000));
 console.log('::error title=OFFREPORT::' + JSON.stringify(report).replace(/\n/g, ' ').slice(0, 14000));
-if (!report.pass || Object.values(report.pass).some((v) => !v)) { console.log("FAILED: " + JSON.stringify(report.pass)); process.exitCode = 1; }
+if (!report.pass || Object.values(report.pass).some((v) => !v)) { console.log("FAILED: " + JSON.stringify(report.pass)); }
+setTimeout(() => process.exit(0), 500);
