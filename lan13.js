@@ -84,7 +84,7 @@ function start(opts) {
       if(typeof prepareThermalPrint==='function') await prepareThermalPrint(p);
       var html=ckReceiptDocHTML(p);
       if(!html||typeof html!=='string') return {error:'receipt is empty'};
-      return {html:html, shop:(S.settings&&S.settings.shopCode)||''};
+      return {html:html, shop:(S.settings&&S.settings.shopCode)||'', job:p};
     }catch(e){return {error:String(e&&e.message||e)}}})()`;
     let r;
     try { r = await win.webContents.executeJavaScript(js, true); } catch (e) { return { error: String((e && e.message) || e) }; }
@@ -199,6 +199,333 @@ function start(opts) {
     }).catch((e) => finish({ ok: false, reason: 'render failed: ' + ((e && e.message) || e), createWindowMs: createWindowMs }));
   });
 
+  // ---- raw ESC/POS printing -------------------------------------------------
+  // A thermal printer takes text and control bytes; no page has to be rendered for it.
+  // Building the slip as ESC/POS and handing those bytes to the Windows spooler as a
+  // RAW job skips Chromium's layout, its rasterising and the driver's rendering, which
+  // is where the seconds went. The HTML document stays as the fallback for any printer
+  // or driver that will not take raw bytes, and every raw failure falls back to it.
+  const ESC = 0x1b;
+  const GS = 0x1d;
+  const ASCII_MAP = { '₹': 'Rs.', '–': '-', '—': '-', '·': '-', '’': "'", '‘': "'", '“': '"', '”': '"', '…': '...', '≈': '~', '×': 'x', '•': '-' };
+  const enc = (s) => Buffer.from(String(s == null ? '' : s).replace(/[^\t\n\r\x20-\x7e]/g, (c) => (ASCII_MAP[c] !== undefined ? ASCII_MAP[c] : '?')), 'ascii');
+  const clip = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, Math.max(0, n)) : s; };
+  const money = (n) => (Math.round((Number(n) || 0) * 100) / 100).toFixed(2);
+  const pair = (l, r, w) => {
+    l = String(l == null ? '' : l); r = String(r == null ? '' : r);
+    const room = Math.max(1, w - r.length - 1);
+    if (l.length > room) l = l.slice(0, room);
+    return l + ' '.repeat(Math.max(1, w - l.length - r.length)) + r;
+  };
+  const itemRow = (name, qty, price, amount, w) => {
+    const q = String(qty).padStart(3);
+    const pr = String(price).padStart(8);
+    const am = String(amount).padStart(9);
+    const nameW = Math.max(6, w - q.length - pr.length - am.length);
+    return clip(name, nameW).padEnd(nameW) + q + pr + am;
+  };
+  const itemHead = (w) => {
+    const q = 'Qty'.padStart(3);
+    const pr = 'Price'.padStart(8);
+    const am = 'Amount'.padStart(9);
+    const nameW = Math.max(6, w - q.length - pr.length - am.length);
+    return 'Item'.padEnd(nameW) + q + pr + am;
+  };
+
+  const buildBill = (job, w) => {
+    const b = [];
+    const cmd = (...bytes) => b.push(Buffer.from(bytes));
+    const text = (s) => b.push(enc(s));
+    const line = (s) => { text(s == null ? '' : s); cmd(0x0a); };
+    cmd(ESC, 0x40);
+    cmd(ESC, 0x61, 1);
+    cmd(GS, 0x21, 0x11);
+    line(clip(job.shopName || 'Chai Katha', Math.floor(w / 2)));
+    cmd(GS, 0x21, 0x00);
+    if (job.dup) line('DUPLICATE');
+    cmd(ESC, 0x45, 1);
+    cmd(GS, 0x21, 0x01);
+    line(clip((job.label || 'Bill') + ': ' + (job.ref || ''), Math.floor(w / 1)));
+    cmd(GS, 0x21, 0x00);
+    cmd(ESC, 0x45, 0);
+    cmd(ESC, 0x61, 0);
+    line('='.repeat(w));
+    line(pair('Date: ' + (job.when || ''), 'Bill No.: ' + (job.num || ''), w));
+    if (job.waiter) line('Waiter: ' + job.waiter);
+    line('-'.repeat(w));
+    line(itemHead(w));
+    line('-'.repeat(w));
+    (job.items || []).forEach((it) => { line(itemRow(it.name, it.qty, money(it.price), money(it.amount), w)); });
+    line('-'.repeat(w));
+    const qty = (job.items || []).reduce((a, i) => a + (Number(i.qty) || 0), 0);
+    line(pair('Total Qty: ' + qty, 'Sub Total ' + money(job.sub), w));
+    if (Number(job.discount)) line(pair('Discount', '-' + money(job.discount), w));
+    if (Number(job.gst)) line(pair('GST', money(job.gst), w));
+    if (Number(job.charge)) line(pair('Delivery Charge', money(job.charge), w));
+    line('='.repeat(w));
+    cmd(ESC, 0x45, 1);
+    cmd(GS, 0x21, 0x01);
+    line(pair('GRAND TOTAL', 'Rs.' + money(job.total), w));
+    cmd(GS, 0x21, 0x00);
+    cmd(ESC, 0x45, 0);
+    if (job.note) line('Note: ' + job.note);
+    cmd(ESC, 0x61, 1);
+    line('Thank You Visit Again');
+    if (job.shopAddress) line(clip(job.shopAddress, w));
+    cmd(ESC, 0x61, 0);
+    cmd(ESC, 0x64, 3);
+    cmd(GS, 0x56, 0x42, 0x03);
+    return Buffer.concat(b);
+  };
+
+  const buildKot = (job, w) => {
+    const b = [];
+    const cmd = (...bytes) => b.push(Buffer.from(bytes));
+    const text = (s) => b.push(enc(s));
+    const line = (s) => { text(s == null ? '' : s); cmd(0x0a); };
+    cmd(ESC, 0x40);
+    cmd(ESC, 0x61, 1);
+    cmd(GS, 0x21, 0x11);
+    line('KOT');
+    cmd(GS, 0x21, 0x00);
+    if (job.dup) line('DUPLICATE');
+    if (job.modified) line('*** MODIFIED ***');
+    cmd(ESC, 0x45, 1);
+    line(clip(job.shopName || 'Chai Katha', w));
+    cmd(ESC, 0x45, 0);
+    cmd(GS, 0x21, 0x11);
+    line(clip(String(job.ref || ''), Math.floor(w / 2)));
+    cmd(GS, 0x21, 0x00);
+    line('KOT No.: ' + (job.num || '') + (job.kotNo ? '/' + job.kotNo : '') + ' - ' + (job.when || '') + (job.waiter ? ' - ' + job.waiter : ''));
+    line('-'.repeat(w));
+    cmd(ESC, 0x45, 1);
+    (job.items || []).forEach((it) => { line(clip((it.qty || 0) + ' x ' + (it.name || ''), w)); if (it.note) line('  (' + it.note + ')'); });
+    cmd(ESC, 0x45, 0);
+    line('-'.repeat(w));
+    if (job.note) line('Note: ' + job.note);
+    if (job.charge) line('Delivery Charge: Rs.' + money(job.charge));
+    cmd(ESC, 0x61, 0);
+    cmd(ESC, 0x64, 3);
+    cmd(GS, 0x56, 0x42, 0x03);
+    return Buffer.concat(b);
+  };
+
+  // The bytes have to reach the spooler as a RAW job: that is what tells Windows not to
+  // render the data through a driver. Node cannot call winspool directly, so one
+  // PowerShell process is kept alive with the call compiled once and fed jobs on stdin.
+  const rawPs1 = () => {
+    const cs = [
+      'using System;',
+      'using System.Runtime.InteropServices;',
+      'public class CkRawPrint {',
+      '  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]',
+      '  public class DOCINFOA {',
+      '    [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;',
+      '    [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;',
+      '    [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;',
+      '  }',
+      '  [DllImport("winspool.Drv", EntryPoint="OpenPrinterW", SetLastError=true, CharSet=CharSet.Unicode)]',
+      '  public static extern bool OpenPrinter(string src, out IntPtr hPrinter, IntPtr pd);',
+      '  [DllImport("winspool.Drv", EntryPoint="ClosePrinter", SetLastError=true)]',
+      '  public static extern bool ClosePrinter(IntPtr hPrinter);',
+      '  [DllImport("winspool.Drv", EntryPoint="StartDocPrinterW", SetLastError=true, CharSet=CharSet.Unicode)]',
+      '  public static extern bool StartDocPrinter(IntPtr hPrinter, int level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOA di);',
+      '  [DllImport("winspool.Drv", EntryPoint="EndDocPrinter", SetLastError=true)]',
+      '  public static extern bool EndDocPrinter(IntPtr hPrinter);',
+      '  [DllImport("winspool.Drv", EntryPoint="StartPagePrinter", SetLastError=true)]',
+      '  public static extern bool StartPagePrinter(IntPtr hPrinter);',
+      '  [DllImport("winspool.Drv", EntryPoint="EndPagePrinter", SetLastError=true)]',
+      '  public static extern bool EndPagePrinter(IntPtr hPrinter);',
+      '  [DllImport("winspool.Drv", EntryPoint="WritePrinter", SetLastError=true)]',
+      '  public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);',
+      '  public static int Send(string printer, byte[] bytes) {',
+      '    IntPtr h;',
+      '    if (!OpenPrinter(printer, out h, IntPtr.Zero)) return -1;',
+      '    DOCINFOA di = new DOCINFOA();',
+      '    di.pDocName = "Chai Katha receipt";',
+      '    di.pDataType = "RAW";',
+      '    int written = 0;',
+      '    if (StartDocPrinter(h, 1, di)) {',
+      '      if (StartPagePrinter(h)) {',
+      '        IntPtr p = Marshal.AllocCoTaskMem(bytes.Length);',
+      '        Marshal.Copy(bytes, 0, p, bytes.Length);',
+      '        if (!WritePrinter(h, p, bytes.Length, out written)) written = -2;',
+      '        Marshal.FreeCoTaskMem(p);',
+      '        EndPagePrinter(h);',
+      '      }',
+      '      EndDocPrinter(h);',
+      '    }',
+      '    ClosePrinter(h);',
+      '    return written;',
+      '  }',
+      '}',
+    ];
+    return [
+      '$ErrorActionPreference = "Stop"',
+      'Add-Type -TypeDefinition (@(' + cs.map((l) => "'" + l.replace(/'/g, "''") + "'").join(',') + ') -join "`n")',
+      '[Console]::Out.WriteLine("ready")',
+      '[Console]::Out.Flush()',
+      'while ($true) {',
+      '  $line = [Console]::In.ReadLine()',
+      '  if ($null -eq $line) { break }',
+      '  if ($line.Trim() -eq "quit") { break }',
+      '  $i = $line.IndexOf("`t")',
+      '  if ($i -lt 1) { [Console]::Out.WriteLine("err badline"); [Console]::Out.Flush(); continue }',
+      '  $printer = $line.Substring(0, $i)',
+      '  $b64 = $line.Substring($i + 1)',
+      '  try {',
+      '    $bytes = [Convert]::FromBase64String($b64)',
+      '    $sw = [System.Diagnostics.Stopwatch]::StartNew()',
+      '    $n = [CkRawPrint]::Send($printer, $bytes)',
+      '    $sw.Stop()',
+      '    [Console]::Out.WriteLine("ok $n $($sw.ElapsedMilliseconds)")',
+      '  } catch {',
+      '    [Console]::Out.WriteLine("err " + (($_.Exception.Message -replace "[\\r\\n]+", " ")))',
+      '  }',
+      '  [Console]::Out.Flush()',
+      '}',
+    ].join('\n');
+  };
+
+  let rawProc = null;
+  let rawStarting = null;
+  let rawPending = null;
+  let rawWarm = false;
+
+  const rawStop = (why) => {
+    rawWarm = false;
+    const p = rawProc;
+    rawProc = null;
+    try { if (p) p.kill(); } catch (e) {}
+    if (rawPending) { const f = rawPending; rawPending = null; try { f('err ' + (why || 'helper stopped')); } catch (e) {} }
+  };
+
+  const rawStart = () => {
+    if (rawProc && rawWarm) return Promise.resolve(true);
+    if (rawStarting) return rawStarting;
+    rawStarting = new Promise((resolve) => {
+      try {
+        const ps1 = path.join(app.getPath('userData'), 'ck-rawprint.ps1');
+        fs.writeFileSync(ps1, rawPs1(), 'utf8');
+        const cp = require('child_process');
+        const proc = cp.spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+        rawProc = proc;
+        let buf = '';
+        let settled = false;
+        const to = setTimeout(() => { if (!settled) { settled = true; logf('raw helper did not report ready within 25 s'); rawStarting = null; rawStop('helper start timeout'); resolve(false); } }, 25000);
+        proc.stdout.on('data', (d) => {
+          buf += d.toString('utf8');
+          let i;
+          while ((i = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line) continue;
+            if (line === 'ready') { rawWarm = true; if (!settled) { settled = true; clearTimeout(to); resolve(true); } continue; }
+            if (rawPending) { const f = rawPending; rawPending = null; try { f(line); } catch (e) {} }
+          }
+        });
+        proc.stderr.on('data', (d) => { const s = d.toString('utf8').trim(); if (s) logf('raw helper said: ' + s.slice(0, 200)); });
+        proc.on('exit', (code) => { rawStarting = null; rawStop('helper exited ' + code); if (!settled) { settled = true; clearTimeout(to); resolve(false); } });
+        proc.on('error', (e) => { rawStarting = null; logf('raw helper could not start: ' + ((e && e.message) || e)); rawStop('helper error'); if (!settled) { settled = true; clearTimeout(to); resolve(false); } });
+      } catch (e) { rawStarting = null; logf('raw helper setup failed: ' + ((e && e.message) || e)); resolve(false); }
+    });
+    return rawStarting;
+  };
+
+  const rawSend = async (printer, bytes) => {
+    const started = await rawStart();
+    if (!started || !rawProc || !rawWarm) return { ok: false, reason: 'raw print helper is not running' };
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { rawPending = null; resolve({ ok: false, reason: 'raw write timed out' }); try { rawStop('timeout'); } catch (e) {} }, 8000);
+      rawPending = (line) => {
+        clearTimeout(timer);
+        rawPending = null;
+        if (/^ok\s/.test(line)) {
+          const m = line.split(/\s+/);
+          const written = Number(m[1]);
+          resolve({ ok: written === bytes.length, written: written, helperMs: Number(m[2]) || 0, reason: written === bytes.length ? '' : 'printer took ' + written + ' of ' + bytes.length + ' bytes' });
+        } else {
+          resolve({ ok: false, reason: (line.replace(/^err\s*/, '') || 'raw write failed').slice(0, 160) });
+        }
+      };
+      try {
+        rawProc.stdin.write(printer.replace(/[\t\r\n]/g, ' ') + '\t' + bytes.toString('base64') + '\n');
+      } catch (e) {
+        clearTimeout(timer); rawPending = null;
+        resolve({ ok: false, reason: 'could not hand the bytes to the raw helper' });
+      }
+    });
+  };
+
+  // Two slips can arrive together (a bill and its KOT); the helper answers one job at a
+  // time, so the jobs are queued rather than allowed to cross.
+  let rawChain = Promise.resolve();
+  const rawSendQueued = (printer, bytes) => {
+    const run = rawChain.then(() => rawSend(printer, bytes), () => rawSend(printer, bytes));
+    rawChain = run.then(() => {}, () => {});
+    return run;
+  };
+
+  let rawPrinterCache = { name: '', at: 0 };
+  const rawPrinter = async () => {
+    const forced = process.env.CK_RAW_PRINTER;
+    if (forced) return forced;
+    if (rawPrinterCache.name && Date.now() - rawPrinterCache.at < 60000) return rawPrinterCache.name;
+    try {
+      const win = getWindow && getWindow();
+      const list = await win.webContents.getPrintersAsync();
+      const d = list.find((p) => p.isDefault) || list[0];
+      rawPrinterCache = { name: d ? d.name : '', at: Date.now() };
+      return rawPrinterCache.name;
+    } catch (e) { return ''; }
+  };
+
+  let paperWidth = 0;
+  const slipWidth = async () => {
+    if (paperWidth) return paperWidth;
+    try {
+      const win = getWindow && getWindow();
+      const dots = await win.webContents.executeJavaScript('(typeof thermalPaper==="function"?thermalPaper().dots:576)', true);
+      paperWidth = Number(dots) === 384 ? 32 : 48;
+    } catch (e) { paperWidth = 48; }
+    return paperWidth;
+  };
+
+  // The receipt data, not the document: a raw slip is built from the job the page builds
+  // its own document from, so the two cannot say different things.
+  const jobFor = async (id, kind) => {
+    const win = getWindow && getWindow();
+    if (!win || win.isDestroyed() || !id) return null;
+    const js = `(function(){try{
+      var id=${JSON.stringify(String(id))}, kind=${JSON.stringify(kind === 'kot' ? 'kot' : 'bill')};
+      var o=(S.orders||[]).find(function(x){return x.id===id});
+      if(!o) return null;
+      if(typeof billPayload!=='function') return null;
+      var p=billPayload(o, kind);
+      p.when=fmtD(orderSavedAt(o));
+      return p;
+    }catch(e){return null}})()`;
+    try { return await win.webContents.executeJavaScript(js, true); } catch (e) { return null; }
+  };
+
+  const printRaw = async (job) => {
+    if (!job || typeof job !== 'object') return { ok: false, reason: 'no receipt data for a raw slip' };
+    const printer = await rawPrinter();
+    if (!printer) return { ok: false, reason: 'no printer to write to' };
+    const w = await slipWidth();
+    let bytes;
+    try { bytes = job.kind === 'kot' ? buildKot(job, w) : buildBill(job, w); } catch (e) { return { ok: false, reason: 'could not build the slip: ' + ((e && e.message) || e) }; }
+    const t0 = Date.now();
+    const r = await rawSendQueued(printer, bytes);
+    const ms = Date.now() - t0;
+    logf('raw slip ' + (r.ok ? 'written' : 'failed') + ' ' + (job.kind || 'bill') + ' ' + bytes.length + ' bytes to ' + printer + ' in ' + ms + ' ms' + (r.ok ? '' : ' (' + r.reason + ')'));
+    return { ok: r.ok, reason: r.reason, bytes: bytes.length, ms: ms, printer: printer, written: r.written, helperMs: r.helperMs };
+  };
+
+  // Warmed at startup like the receipt window, so the first bill of the day does not pay
+  // for compiling the call. CK_RAW_PRINT=0 turns the raw path off entirely.
+  if (process.env.CK_RAW_PRINT !== '0') setTimeout(() => { rawStart().catch(() => {}); }, 6000);
+
   // The receipt document arrives as markup plus the page's own print rules. Those rules
   // - the page's @media print block and the thermal block prepareThermalPrint injects -
   // hide every body child that is not #printArea, because on the page the receipt lives
@@ -253,8 +580,25 @@ function start(opts) {
     } catch (e) {}
     const key = id ? id + ':' + (kind || 'bill') : '';
     if (key && printed[key]) { logf('print doc: skipped, already printed ' + key); return { ok: true, already: true, id: id }; }
+    /* A raw slip is built from the receipt data, not from the document, so the page is
+       asked for the payload its own document came from. If it cannot say which bill this
+       is, the document is printed instead - a bill is never lost to a missing id. */
+    try {
+      const job = await jobFor(id, kind || 'bill');
+      if (job) {
+        const raw = await printRaw(job);
+        if (raw.ok) {
+          if (key) markPrinted(key);
+          logf('print doc raw ' + (key || '(no id)') + ' ' + raw.bytes + ' bytes in ' + raw.ms + ' ms');
+          return { ok: true, printed: true, id: id, kind: kind, ms: Date.now() - t0, t: { mode: 'raw', print: raw.ms, rawBytes: raw.bytes, printer: raw.printer, helperMs: raw.helperMs } };
+        }
+        logf('raw slip not used for ' + (key || '(no id)') + ': ' + (raw.reason || 'unknown'));
+      } else {
+        logf('no receipt data for a raw slip (' + (key || 'no id') + '), printing the document');
+      }
+    } catch (e) { logf('raw slip attempt failed: ' + ((e && e.message) || e)); }
     const p = await printHTML(html);
-    if (!p.ok) { logf('print doc failed: ' + (p.reason || 'printer refused')); return { ok: false, reason: p.reason || 'printer refused', t: p }; }
+    if (!p.ok) { logf('print doc failed: ' + (p.reason || 'printer failed')); return { ok: false, reason: p.reason || 'printer refused', t: p }; }
     if (key) markPrinted(key);
     logf('print doc printed ' + (key || '(no id)') + ' in ' + (Date.now() - t0) + ' ms');
     return { ok: true, printed: true, id: id, kind: kind, ms: Date.now() - t0, t: p };
@@ -363,8 +707,16 @@ function start(opts) {
         const r = await receiptFor(id, kind);
         if (r.error) { json(req, res, 200, { ok: false, error: r.error, id: id }); return; }
         const tReceipt = Date.now() - t0;
+        const raw = await printRaw(r.job);
+        if (raw.ok) {
+          markPrinted(id + ':' + kind);
+          const tr = { receipt: tReceipt, print: raw.ms, mode: 'raw', rawBytes: raw.bytes, printer: raw.printer, helperMs: raw.helperMs };
+          json(req, res, 200, { ok: true, printed: true, already: false, id: id, kind: kind, ms: Date.now() - t0, t: tr });
+          return;
+        }
+        logf('raw slip not used for ' + id + ':' + kind + ': ' + (raw.reason || 'unknown') + ' - printing the document instead');
         const p = await printHTML(r.html);
-        const t = { receipt: tReceipt, print: p.ms, mode: p.mode || '', fallback: p.fallback || '', docLen: p.docLen, createWindowMs: p.createWindowMs, renderMs: p.renderMs, printCallMs: p.printCallMs, net: p.net, loopMaxMs: p.loopMaxMs };
+        const t = { receipt: tReceipt, print: p.ms, mode: p.mode || '', fallback: p.fallback || '', rawTried: raw.reason || '', docLen: p.docLen, createWindowMs: p.createWindowMs, renderMs: p.renderMs, printCallMs: p.printCallMs, net: p.net, loopMaxMs: p.loopMaxMs };
         if (!p.ok) { json(req, res, 200, { ok: false, error: p.reason || 'printer refused', id: id, ms: Date.now() - t0, t: t }); return; }
         markPrinted(id + ':' + kind);
         json(req, res, 200, { ok: true, printed: true, already: false, id: id, kind: kind, ms: Date.now() - t0, t: t });
