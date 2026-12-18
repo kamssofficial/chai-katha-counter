@@ -70,8 +70,9 @@ const j = async (method, p, body) => {
   return { status: r.status, data: data };
 };
 
+const NOW = Date.now();
 const ORDER = { id: 'raw-1', num: 1, type: 'table', ref: 'D1', status: 'new', waiter: 'Test Waiter', dev: 'test',
-  items: [{ id: 'm1', name: 'Kadak Chai', qty: 2, price: 15 }], discount: 0, note: '', createdAt: 1000, updatedAt: 1000 };
+  items: [{ id: 'm1', name: 'Kadak Chai', qty: 2, price: 15 }], discount: 0, note: '', createdAt: NOW, updatedAt: NOW, savedAt: NOW };
 
 const launch = async (name, extraEnv) => {
   const profile = path.join(process.env.CK_PROFILE, name);
@@ -166,7 +167,11 @@ try {
   const cms = Date.now() - tc;
   await sleep(1500);
   const paperC = readPaper();
-  out.cases.push({ label: 'counter-bill', kind: 'bill', ms: cms, mode: 'page', rawBytes: 0, printMs: 0, pageResp: cr, slip: { size: paperC.size, text: paperC.text.slice(0, 900) }, port: { size: paperC.size, pdf: paperC.pdf } });
+  const dumpC = readDump();
+  const counterRaw = dumpC.size > 0 && paperC.size === 0;
+  out.cases.push({ label: 'counter-bill', kind: 'bill', ms: cms, mode: counterRaw ? 'raw' : 'document', rawBytes: counterRaw ? dumpC.size : 0, printMs: 0, pageResp: cr,
+    slip: counterRaw ? { size: dumpC.size, text: dumpC.text.slice(0, 900) } : { size: paperC.size, text: paperC.text.slice(0, 900) },
+    port: { size: paperC.size, pdf: paperC.pdf } });
 
   try {
     const logPath = path.join(process.env.CK_PROFILE, 'raw1', 'ck-diagnostic.log');
@@ -196,6 +201,21 @@ try {
   const counter = get('counter-bill');
   const fb = get('bill-fallback');
   const has = (c, needles) => needles.every((n) => String((c.slip || {}).text || '').toLowerCase().indexOf(String(n).toLowerCase()) >= 0);
+  // A slip dated 1970, or one that charges 30.00 and prints 0.00, is a wrong document in a
+  // customer's hand. Both are checked here so neither can reach the feed again.
+  const slipDate = (c) => {
+    const m = String((c.slip || {}).text || '').match(/Date:\s*(\d{2})\/(\d{2})\/(\d{2})\s+(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+    if (!m) return null;
+    const [_, d, mo, y, h, mi, ap] = m;
+    let hour = Number(h) % 12;
+    if (/pm/i.test(ap)) hour += 12;
+    const t = new Date(2000 + Number(y), Number(mo) - 1, Number(d), hour, Number(mi)).getTime();
+    return isNaN(t) ? null : t;
+  };
+  const billDate = slipDate(bill);
+  const dateWithinADay = billDate != null && Math.abs(Date.now() - billDate) < 24 * 3600 * 1000;
+  const zeroMoney = /(^|\s)0\.00(\s|$)/.test(String((bill.slip || {}).text || ''));
+  const lineMoney = /30\.00/.test(String((bill.slip || {}).text || ''));
 
   out.summary = {
     billMode: bill.mode, billBytes: bill.rawBytes, billPrintMs: bill.printMs, billEndToEndMs: bill.ms, billSlip: bill.slip && bill.slip.size, billPort: bill.port && bill.port.size,
@@ -204,6 +224,8 @@ try {
     counterEndToEndMs: counter.ms, counterPort: counter.port && counter.port.size,
     fallbackMode: fb.mode, fallbackPrintMs: fb.printMs, fallbackPaper: fb.port && fb.port.size, fallbackPdf: fb.port && fb.port.pdf,
     paperWidthDots: out.paperWidth,
+    billSlipDate: billDate ? new Date(billDate).toISOString() : 'unreadable',
+    billZeroMoney: zeroMoney,
   };
   out.pass = {
     bridge_installed: out.bridge && out.bridge.ckPrintDoc === 'function',
@@ -214,10 +236,16 @@ try {
     bill_slip_has_receipt: has(bill, ['chai katha', 'dine in', 'kadak chai', 'grand total', 'rs.']),
     kot_slip_has_order: has(kot, ['kot', 'kadak chai']),
     warm_raw_under_400ms: warm.printMs > 0 && warm.printMs < 400,
+    bill_date_is_today: dateWithinADay,
+    bill_line_amounts_are_real: lineMoney && !zeroMoney,
     fallback_prints_a_bill: fb.mode !== 'raw' && (fb.port.size > 5000 || fb.port.pdf),
   };
   emit();
 } catch (e) {
   emit(e);
 }
+// The report is written by emit(); exiting 0 lets the gate step read it and name the check
+// that failed instead of the job dying without a verdict. beforeExit covers a stray open
+// handle keeping the loop alive after the work is done.
 setTimeout(() => process.exit(0), 500);
+process.on('beforeExit', () => process.exit(0));
