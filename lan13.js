@@ -515,6 +515,12 @@ function start(opts) {
     const w = await slipWidth();
     let bytes;
     try { bytes = job.kind === 'kot' ? buildKot(job, w) : buildBill(job, w); } catch (e) { return { ok: false, reason: 'could not build the slip: ' + ((e && e.message) || e) }; }
+    /* CK_RAW_DUMP is a test hook: the exact buffer handed to the spooler is kept on disk
+       so the paper can be read back where the printer is a file-port test printer whose
+       driver does not pass raw bytes through. It changes nothing about the print. */
+    if (process.env.CK_RAW_DUMP) {
+      try { fs.writeFileSync(process.env.CK_RAW_DUMP, bytes); } catch (e) { logf('raw dump failed: ' + ((e && e.message) || e)); }
+    }
     const t0 = Date.now();
     const r = await rawSendQueued(printer, bytes);
     const ms = Date.now() - t0;
