@@ -60,53 +60,53 @@ jobs:
         run: |
           $f = "$env:RUNNER_TEMP\ck-out.prn"
           [System.IO.File]::WriteAllBytes($f, [byte[]]@())
-          $src = @'
-using System;
-using System.Runtime.InteropServices;
-public class RawPrint {
-  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
-  public class DOCINFOA {
-    [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;
-    [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;
-    [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;
-  }
-  [DllImport("winspool.Drv", EntryPoint="OpenPrinterW", SetLastError=true, CharSet=CharSet.Unicode)]
-  public static extern bool OpenPrinter(string src, out IntPtr hPrinter, IntPtr pd);
-  [DllImport("winspool.Drv", EntryPoint="ClosePrinter", SetLastError=true)]
-  public static extern bool ClosePrinter(IntPtr hPrinter);
-  [DllImport("winspool.Drv", EntryPoint="StartDocPrinterW", SetLastError=true, CharSet=CharSet.Unicode)]
-  public static extern bool StartDocPrinter(IntPtr hPrinter, int level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOA di);
-  [DllImport("winspool.Drv", EntryPoint="EndDocPrinter", SetLastError=true)]
-  public static extern bool EndDocPrinter(IntPtr hPrinter);
-  [DllImport("winspool.Drv", EntryPoint="StartPagePrinter", SetLastError=true)]
-  public static extern bool StartPagePrinter(IntPtr hPrinter);
-  [DllImport("winspool.Drv", EntryPoint="EndPagePrinter", SetLastError=true)]
-  public static extern bool EndPagePrinter(IntPtr hPrinter);
-  [DllImport("winspool.Drv", EntryPoint="WritePrinter", SetLastError=true)]
-  public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);
-  public static int Send(string printer, byte[] bytes) {
-    IntPtr h;
-    if (!OpenPrinter(printer, out h, IntPtr.Zero)) return -1;
-    DOCINFOA di = new DOCINFOA();
-    di.pDocName = "Chai Katha receipt";
-    di.pDataType = "RAW";
-    int written = 0;
-    if (StartDocPrinter(h, 1, di)) {
-      if (StartPagePrinter(h)) {
-        IntPtr p = Marshal.AllocCoTaskMem(bytes.Length);
-        Marshal.Copy(bytes, 0, p, bytes.Length);
-        if (!WritePrinter(h, p, bytes.Length, out written)) written = -2;
-        Marshal.FreeCoTaskMem(p);
-        EndPagePrinter(h);
-      }
-      EndDocPrinter(h);
-    }
-    ClosePrinter(h);
-    return written;
-  }
-}
-'@
-          Add-Type -TypeDefinition $src
+          $lines = @(
+            'using System;'
+            'using System.Runtime.InteropServices;'
+            'public class RawPrint {'
+            '  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]'
+            '  public class DOCINFOA {'
+            '    [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;'
+            '    [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;'
+            '    [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;'
+            '  }'
+            '  [DllImport("winspool.Drv", EntryPoint="OpenPrinterW", SetLastError=true, CharSet=CharSet.Unicode)]'
+            '  public static extern bool OpenPrinter(string src, out IntPtr hPrinter, IntPtr pd);'
+            '  [DllImport("winspool.Drv", EntryPoint="ClosePrinter", SetLastError=true)]'
+            '  public static extern bool ClosePrinter(IntPtr hPrinter);'
+            '  [DllImport("winspool.Drv", EntryPoint="StartDocPrinterW", SetLastError=true, CharSet=CharSet.Unicode)]'
+            '  public static extern bool StartDocPrinter(IntPtr hPrinter, int level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOA di);'
+            '  [DllImport("winspool.Drv", EntryPoint="EndDocPrinter", SetLastError=true)]'
+            '  public static extern bool EndDocPrinter(IntPtr hPrinter);'
+            '  [DllImport("winspool.Drv", EntryPoint="StartPagePrinter", SetLastError=true)]'
+            '  public static extern bool StartPagePrinter(IntPtr hPrinter);'
+            '  [DllImport("winspool.Drv", EntryPoint="EndPagePrinter", SetLastError=true)]'
+            '  public static extern bool EndPagePrinter(IntPtr hPrinter);'
+            '  [DllImport("winspool.Drv", EntryPoint="WritePrinter", SetLastError=true)]'
+            '  public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);'
+            '  public static int Send(string printer, byte[] bytes) {'
+            '    IntPtr h;'
+            '    if (!OpenPrinter(printer, out h, IntPtr.Zero)) return -1;'
+            '    DOCINFOA di = new DOCINFOA();'
+            '    di.pDocName = "Chai Katha receipt";'
+            '    di.pDataType = "RAW";'
+            '    int written = 0;'
+            '    if (StartDocPrinter(h, 1, di)) {'
+            '      if (StartPagePrinter(h)) {'
+            '        IntPtr p = Marshal.AllocCoTaskMem(bytes.Length);'
+            '        Marshal.Copy(bytes, 0, p, bytes.Length);'
+            '        if (!WritePrinter(h, p, bytes.Length, out written)) written = -2;'
+            '        Marshal.FreeCoTaskMem(p);'
+            '        EndPagePrinter(h);'
+            '      }'
+            '      EndDocPrinter(h);'
+            '    }'
+            '    ClosePrinter(h);'
+            '    return written;'
+            '  }'
+            '}'
+          )
+          Add-Type -TypeDefinition ($lines -join "`n")
           $body = [System.Text.Encoding]::ASCII.GetBytes("CHAI KATHA TEST`r`nRAW ESC/POS`r`n")
           $bytes = [byte[]](0x1B,0x40,0x1B,0x61,0x01) + $body + [byte[]](0x1B,0x64,0x03,0x1D,0x56,0x42,0x03)
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
