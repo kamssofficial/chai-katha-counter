@@ -292,8 +292,21 @@ const closeApp = async (pid) => {
       const ps2 = c2.pages();
       page2 = ps2.find((p) => (p.url() || '').indexOf('41739') >= 0) || ps2[0] || null;
     } catch (e) {}
-    if (page2) await closeViaPage(page2);
-    await sleep(3000);
+    // Two ways a counter installs an update: a plain quit, and the nightly quiet hour,
+    // which is the one that fires on a machine that is never closed.
+    const closeMode = process.env.CK_CLOSE_MODE === 'quiet' ? 'quiet' : 'quit';
+    out.closeMode = closeMode;
+    if (closeMode === 'quiet') {
+      try {
+        const r = await fetch('http://127.0.0.1:41739/ck/quiet-hour', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        out.quietHourRequest = { status: r.status, ok: r.ok };
+      } catch (e) { out.quietHourRequest = { error: String((e && e.message) || e) }; }
+      await sleep(3000);
+      await waitGone(60000);
+    } else {
+      if (page2) await closeViaPage(page2);
+      await sleep(3000);
+    }
     const closedClean = (await closeApp(app2.pid)) || (await waitGone(40000));
     step('closed with nothing open', { closedClean });
     let afterVersion = '';
