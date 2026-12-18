@@ -1,0 +1,22 @@
+{
+  "name": "Chai Katha Waiter",
+  "short_name": "Chai Katha",
+  "description": "Take orders, send them to the kitchen, print bills. Syncs across every device.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#3b3b3d",
+  "theme_color": "#171717",
+  "icons": [
+    {
+      "src": "chai-logo-145.png?v=739",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ],
+  "display_override": [
+    "standalone"
+  ]
+}

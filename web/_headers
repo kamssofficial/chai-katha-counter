@@ -1,0 +1,8 @@
+# 840: app.js and app.css are always requested with ?v=<build>, and _headers cannot match a query
+# string. A year-long immutable rule therefore also froze the unversioned URL, which served an old
+# build to anything that asked for /app.js directly. Revalidate instead: the service worker keeps
+# the offline copy, so nothing gets slower, and a bare fetch can never return a stale build.
+/app.js
+  Cache-Control: public, max-age=0, must-revalidate
+/app.css
+  Cache-Control: public, max-age=0, must-revalidate
