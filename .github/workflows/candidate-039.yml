@@ -49,10 +49,20 @@ jobs:
       - name: Install the candidate counter
         shell: pwsh
         run: |
+          Get-ChildItem dist | Select-Object Name,Length | Format-Table | Out-String | Write-Host
           $setup = (Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1).FullName
           if (-not $setup) { throw 'no installer in the artifact' }
-          Start-Process -FilePath $setup -ArgumentList '/S','/D=C:\CK' -Wait
-          $app = (Get-ChildItem 'C:\CK' -Filter *.exe | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1).FullName
+          $app = $null
+          foreach ($try in 1..2) {
+            try { Start-Process -FilePath $setup -ArgumentList '/S','/D=C:\CK' -Wait -ErrorAction Stop } catch { Write-Host "install attempt $try threw: $($_.Exception.Message)" }
+            Start-Sleep -Seconds 5
+            $app = (Get-ChildItem 'C:\CK' -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1).FullName
+            if (-not $app) {
+              $app = (Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*Counter*' -and $_.Name -notlike 'Uninstall*' } | Select-Object -First 1).FullName
+            }
+            if ($app) { break }
+            Write-Host "no exe after attempt $try, retrying"
+          }
           if (-not $app) { throw 'no counter exe found after install' }
           "CK_EXE=$app" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "exe: $app"
@@ -99,11 +109,23 @@ jobs:
       - name: Install the candidate counter
         shell: pwsh
         run: |
+          Get-ChildItem dist | Select-Object Name,Length | Format-Table | Out-String | Write-Host
           $setup = (Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1).FullName
-          Start-Process -FilePath $setup -ArgumentList '/S','/D=C:\CK' -Wait
-          $app = (Get-ChildItem 'C:\CK' -Filter *.exe | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1).FullName
+          if (-not $setup) { throw 'no installer in the artifact' }
+          $app = $null
+          foreach ($try in 1..2) {
+            try { Start-Process -FilePath $setup -ArgumentList '/S','/D=C:\CK' -Wait -ErrorAction Stop } catch { Write-Host "install attempt $try threw: $($_.Exception.Message)" }
+            Start-Sleep -Seconds 5
+            $app = (Get-ChildItem 'C:\CK' -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1).FullName
+            if (-not $app) {
+              $app = (Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*Counter*' -and $_.Name -notlike 'Uninstall*' } | Select-Object -First 1).FullName
+            }
+            if ($app) { break }
+            Write-Host "no exe after attempt $try, retrying"
+          }
           if (-not $app) { throw 'no counter exe found after install' }
           "CK_EXE=$app" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "exe: $app"
       - name: Add a test printer on a file port
         shell: pwsh
         run: |
