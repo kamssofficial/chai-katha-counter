@@ -64,5 +64,22 @@ const path = require('path');
   if (!js.includes('keepSel')) throw new Error('the fetched app.js is older than page 852 (no receipt CSS filter) - refusing to build');
   const vm = js.match(/APP_VERSION\s*=\s*['"]?(\d+)/);
   console.log('bundled page app version marker: ' + (vm ? vm[1] : 'not found'));
+  // 0.1.51: the CDN edge can still hand back the previous app.js for the new ?v=, which
+  // is how a build once bundled a page that printed blank slips. The page carries its
+  // own version marker, so compare it and refetch past the cache until they agree.
+  if (!vm || vm[1] !== V) {
+    for (let i = 1; i <= 3; i++) {
+      const url = BASE + 'app.js?v=' + V + '&cb=' + Date.now();
+      console.log('app.js marker ' + (vm ? vm[1] : 'missing') + ' does not match version.json ' + V + ', refetching (' + i + ')');
+      const r2 = await fetch(url, { cache: 'no-store' });
+      if (!r2.ok) throw new Error('refetch failed ' + r2.status);
+      const buf2 = Buffer.from(await r2.arrayBuffer());
+      fs.writeFileSync(path.join('site', 'app.js'), buf2);
+      const js2 = buf2.toString('utf8');
+      const vm2 = js2.match(/APP_VERSION\s*=\s*['"]?(\d+)/);
+      if (vm2 && vm2[1] === V) { console.log('refetched app.js carries ' + V); break; }
+      if (i === 3) throw new Error('the CDN keeps serving app.js marked ' + (vm2 ? vm2[1] : 'unknown') + ' while version.json says ' + V + ' - refusing to build a shell around the wrong page');
+    }
+  }
   console.log('done ' + FILES.length + ' files');
 })().catch((e) => { console.error(e); process.exit(1); });
