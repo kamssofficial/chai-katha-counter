@@ -255,7 +255,12 @@ function start(opts) {
     line('-'.repeat(w));
     line(itemHead(w));
     line('-'.repeat(w));
-    (job.items || []).forEach((it) => { line(itemRow(it.name, it.qty, money(it.price), money(it.amount), w)); });
+    /* The payload the page hands the shell does not always carry a per-line amount, and a
+       slip that says 0.00 for a line it just charged 30.00 for is a wrong document. */
+    (job.items || []).forEach((it) => {
+      const amt = (it.amount != null && Number(it.amount) !== 0) ? it.amount : (Number(it.price) || 0) * (Number(it.qty) || 0);
+      line(itemRow(it.name, it.qty, money(it.price), money(amt), w));
+    });
     line('-'.repeat(w));
     const qty = (job.items || []).reduce((a, i) => a + (Number(i.qty) || 0), 0);
     line(pair('Total Qty: ' + qty, 'Sub Total ' + money(job.sub), w));
