@@ -2,7 +2,9 @@
 // continue if any marker is missing or any patch did not land.
 import fs from 'fs';
 
-const read = (p) => fs.readFileSync(p, 'utf8');
+// GitHub Actions checks out on Windows with CRLF line endings; every anchor below is
+// written with LF, so normalise on read and write LF back.
+const read = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
 const must = (cond, msg) => { if (!cond) { console.error('PATCH FAILED: ' + msg); process.exit(1); } };
 
 let main = read('main.js');
