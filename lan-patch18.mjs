@@ -100,10 +100,10 @@ const win = Object.assign({}, (pkg.build && pkg.build.win) || {}, { artifactName
 pkg.build = Object.assign({}, pkg.build || {}, { files: files, win: win });
 fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2));
 const pkg2 = JSON.parse(read('package.json'));
-must(pkg2.version === '0.1.42', 'version is ' + pkg2.version);
+must(pkg2.version === '0.1.43', 'version is ' + pkg2.version);
 must((pkg2.build.files || []).includes('lan13.js'), 'lan13.js missing from build.files');
 must((pkg2.build.files || []).includes('pagebridge.js'), 'pagebridge.js missing from build.files');
 must((pkg2.build.win || {}).artifactName === 'Chai-Katha-Counter-Setup-${version}.${ext}', 'artifactName not pinned');
 
 new Function(read('main.js'));
-console.log('PATCH OK: port 41739, lan13 wired, sandbox off, printdoc route, page bridge, artifact name pinned, version 0.1.42');
+console.log('PATCH OK: port 41739, lan13 wired, sandbox off, printdoc route, page bridge, artifact name pinned, version 0.1.43');
