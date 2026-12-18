@@ -1,0 +1,42 @@
+name: LAN runtime test
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install the published 0.1.29 counter
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/kamssofficial/chai-katha-counter/releases/download/v0.1.29/Chai-Katha-Counter-Setup-0.1.29.exe" -OutFile "$env:RUNNER_TEMP\ck.exe"
+          Start-Process -FilePath "$env:RUNNER_TEMP\ck.exe" -ArgumentList '/S','/D=C:\CK' -Wait
+          Get-ChildItem 'C:\CK' | Select-Object Name | Format-Table | Out-String | Write-Host
+      - name: Add a raw printer that points at a local port
+        shell: pwsh
+        run: |
+          Add-PrinterPort -Name CKPort9100 -HostAddress 127.0.0.1 -PortNumber 9100 -Protocol RAW -ErrorAction Stop
+          $drv = (Get-PrinterDriver | Where-Object { $_.Name -like '*Generic*Text*' } | Select-Object -First 1).Name
+          if (-not $drv) { $drv = (Get-PrinterDriver | Select-Object -First 1).Name }
+          Add-Printer -Name CKTest -DriverName $drv -PortName CKPort9100 -ErrorAction Stop
+          (Get-CimInstance -Class Win32_Printer -Filter "Name='CKTest'").SetDefaultPrinter()
+          Get-Printer | Select-Object Name,PortName,DriverName | Format-Table | Out-String | Write-Host
+      - name: Run the LAN test
+        shell: pwsh
+        env:
+          CK_EXE: C:\CK\Chai-Katha-Counter.exe
+          CK_PROFILE: ${{ runner.temp }}\ck-profile
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+          npx playwright install chromium | Out-Null
+          node lan-test.mjs
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lan-report
+          path: lan-report.json
