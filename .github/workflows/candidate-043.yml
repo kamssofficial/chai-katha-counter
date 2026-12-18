@@ -1,6 +1,17 @@
 name: Candidate build, test, publish
 on:
   workflow_dispatch:
+  # a push that touches the shell patch, the bridge or the tests builds and tests
+  # straight away, so a change cannot sit untested in the repo
+  push:
+    paths:
+      - 'lan-patch18.mjs'
+      - 'pagebridge.js'
+      - 'lan13.js'
+      - 'fetch-site.js'
+      - 'lan-test14.mjs'
+      - 'offline-print5.mjs'
+      - '.github/workflows/candidate-043.yml'
 permissions:
   contents: write
 jobs:
