@@ -52,6 +52,18 @@ const readPaper = () => {
   } catch (e) { return { size: 0, pdf: false, text: '' }; }
 };
 
+// The file-port test printer here is a PDF driver, and a RAW job given to a v4 PDF driver
+// never reaches its port (measured: the spooler took all 42 bytes, the port file stayed
+// empty). So the slip is read from the exact buffer the shell handed to the spooler, kept
+// by the test hook, and the port file is reported separately.
+const DUMP = process.env.CK_RAW_DUMP || '';
+const readDump = () => {
+  try {
+    const b = fs.readFileSync(DUMP);
+    return { size: b.length, text: paperText(b).slice(0, 1400) };
+  } catch (e) { return { size: 0, text: '' }; }
+};
+
 const j = async (method, p, body) => {
   const r = await fetch(BASE + p, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
   let data = null; try { data = await r.json(); } catch (e) { data = { parseError: true }; }
@@ -103,12 +115,14 @@ const waitLan = async (page) => {
 
 const record = (label, kind, ms, resp, paper, extra) => {
   const t = (resp && resp.t) || {};
+  const dump = readDump();
   const c = Object.assign({ label: label, kind: kind, ms: ms, mode: t.mode || '', rawBytes: t.rawBytes || 0,
     printMs: t.print || 0, helperMs: t.helperMs || 0, printer: t.printer || '', rawTried: t.rawTried || '',
     ok: !!(resp && resp.ok && resp.printed), respMs: (resp && resp.ms) || 0,
-    file: { size: paper.size, pdf: paper.pdf, text: paper.text.slice(0, 900) } }, extra || {});
+    slip: { size: (t.mode === 'raw' ? dump.size : paper.size), text: (t.mode === 'raw' ? dump.text : paper.text).slice(0, 900) },
+    port: { size: paper.size, pdf: paper.pdf } }, extra || {});
   out.cases.push(c);
-  console.log('CASE ' + label + ' ' + JSON.stringify({ mode: c.mode, bytes: c.rawBytes, printMs: c.printMs, ms: c.ms, file: c.file.size, pdf: c.file.pdf }));
+  console.log('CASE ' + label + ' ' + JSON.stringify({ mode: c.mode, bytes: c.rawBytes, printMs: c.printMs, ms: c.ms, slip: c.slip.size, port: c.port.size }));
   return c;
 };
 
@@ -152,7 +166,7 @@ try {
   const cms = Date.now() - tc;
   await sleep(1500);
   const paperC = readPaper();
-  out.cases.push({ label: 'counter-bill', kind: 'bill', ms: cms, mode: 'page', rawBytes: 0, printMs: 0, pageResp: cr, file: { size: paperC.size, pdf: paperC.pdf, text: paperC.text.slice(0, 900) } });
+  out.cases.push({ label: 'counter-bill', kind: 'bill', ms: cms, mode: 'page', rawBytes: 0, printMs: 0, pageResp: cr, slip: { size: paperC.size, text: paperC.text.slice(0, 900) }, port: { size: paperC.size, pdf: paperC.pdf } });
 
   try {
     const logPath = path.join(process.env.CK_PROFILE, 'raw1', 'ck-diagnostic.log');
@@ -181,26 +195,26 @@ try {
   const kot = get('kot-cold');
   const counter = get('counter-bill');
   const fb = get('bill-fallback');
-  const has = (c, needles) => needles.every((n) => String((c.file || {}).text || '').toLowerCase().indexOf(String(n).toLowerCase()) >= 0);
+  const has = (c, needles) => needles.every((n) => String((c.slip || {}).text || '').toLowerCase().indexOf(String(n).toLowerCase()) >= 0);
 
   out.summary = {
-    billMode: bill.mode, billBytes: bill.rawBytes, billPrintMs: bill.printMs, billEndToEndMs: bill.ms, billPaper: bill.file && bill.file.size,
+    billMode: bill.mode, billBytes: bill.rawBytes, billPrintMs: bill.printMs, billEndToEndMs: bill.ms, billSlip: bill.slip && bill.slip.size, billPort: bill.port && bill.port.size,
     warmPrintMs: warm.printMs, warmEndToEndMs: warm.ms, warmBytes: warm.rawBytes,
-    kotMode: kot.mode, kotBytes: kot.rawBytes, kotPrintMs: kot.printMs, kotPaper: kot.file && kot.file.size,
-    counterEndToEndMs: counter.ms, counterPaper: counter.file && counter.file.size,
-    fallbackMode: fb.mode, fallbackPrintMs: fb.printMs, fallbackPaper: fb.file && fb.file.size, fallbackPdf: fb.file && fb.file.pdf,
+    kotMode: kot.mode, kotBytes: kot.rawBytes, kotPrintMs: kot.printMs, kotSlip: kot.slip && kot.slip.size, kotPort: kot.port && kot.port.size,
+    counterEndToEndMs: counter.ms, counterPort: counter.port && counter.port.size,
+    fallbackMode: fb.mode, fallbackPrintMs: fb.printMs, fallbackPaper: fb.port && fb.port.size, fallbackPdf: fb.port && fb.port.pdf,
     paperWidthDots: out.paperWidth,
   };
   out.pass = {
     bridge_installed: out.bridge && out.bridge.ckPrintDoc === 'function',
     bill_printed_raw: bill.mode === 'raw' && bill.rawBytes > 0,
     kot_printed_raw: kot.mode === 'raw' && kot.rawBytes > 0,
-    bill_bytes_are_the_paper: bill.rawBytes > 0 && bill.file.size === bill.rawBytes,
-    kot_bytes_are_the_paper: kot.rawBytes > 0 && kot.file.size === kot.rawBytes,
-    bill_paper_has_receipt: has(bill, ['chai katha', 'dine in', 'kadak chai', 'grand total', 'rs.']),
-    kot_paper_has_order: has(kot, ['kot', 'kadak chai']),
+    bill_slip_is_the_bytes_sent: bill.rawBytes > 0 && bill.slip.size === bill.rawBytes,
+    kot_slip_is_the_bytes_sent: kot.rawBytes > 0 && kot.slip.size === kot.rawBytes,
+    bill_slip_has_receipt: has(bill, ['chai katha', 'dine in', 'kadak chai', 'grand total', 'rs.']),
+    kot_slip_has_order: has(kot, ['kot', 'kadak chai']),
     warm_raw_under_400ms: warm.printMs > 0 && warm.printMs < 400,
-    fallback_prints_a_bill: fb.mode !== 'raw' && (fb.file.size > 5000 || fb.file.pdf),
+    fallback_prints_a_bill: fb.mode !== 'raw' && (fb.port.size > 5000 || fb.port.pdf),
   };
   emit();
 } catch (e) {
