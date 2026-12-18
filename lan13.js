@@ -199,17 +199,37 @@ function start(opts) {
     }).catch((e) => finish({ ok: false, reason: 'render failed: ' + ((e && e.message) || e), createWindowMs: createWindowMs }));
   });
 
+  // The receipt document arrives as markup plus the page's own print rules. Those rules
+  // - the page's @media print block and the thermal block prepareThermalPrint injects -
+  // hide every body child that is not #printArea, because on the page the receipt lives
+  // inside #printArea. A document built from the job alone has no such wrapper, so
+  // printing it hid the whole receipt and the printer got a blank page (927 bytes from
+  // a 9,369-byte receipt on the runner). Wrap it the way the page itself prints it, and
+  // make sure the wrapper is shown even when that thermal block is not there.
+  const wrapReceipt = (html) => {
+    try {
+      if (!html || typeof html !== 'string') return html;
+      const m = html.match(/<body([^>]*)>([\s\S]*)<\/body>/i);
+      if (!m) return html;
+      if (/^\s*<div[^>]+id=["']printArea["']/i.test(m[2])) return html;
+      if (!m[2] || m[2].replace(/\s+/g, '').length < 20) return html;
+      return html.slice(0, m.index) + '<body' + m[1] + '><div id="printArea">' + m[2] +
+        '</div><style>#printArea{display:block!important}</style></body></html>';
+    } catch (e) { return html; }
+  };
+
   const printHTML = async (html) => {
+    const doc = wrapReceipt(html);
     const mode = String(process.env.CK_RECEIPT_MODE || 'inner').toLowerCase();
     const net0 = receiptNetCount;
     if (loop) { try { loop.reset(); } catch (e) {} }
-    let r = mode === 'file' ? await fileMode(html) : await innerMode(html);
+    let r = mode === 'file' ? await fileMode(doc) : await innerMode(doc);
     if (mode !== 'file' && !r.ok) {
       logf('inner receipt print failed (' + (r.reason || 'no reason') + '), falling back to a file load');
-      const f = await fileMode(html);
+      const f = await fileMode(doc);
       r = Object.assign({}, f, { fallback: 'file' });
     }
-    r.docLen = String(html || '').length;
+    r.docLen = String(doc || '').length;
     r.net = receiptNetCount - net0;
     try { if (loop) r.loopMaxMs = Math.round(loop.max / 1e6); } catch (e) {}
     logf('print ' + (r.ok ? 'ok' : 'failed') + ' doc=' + r.docLen + ' mode=' + (r.mode || '?') + ' create=' + (r.createWindowMs || 0) + ' render=' + (r.renderMs || 0) + ' printCall=' + (r.printCallMs || 0) + ' net=' + r.net + ' loopMax=' + (r.loopMaxMs || 0));
