@@ -7,6 +7,70 @@ dead. A version only appears here after it passed its own gate and the feed serv
 Feed and tag naming: the tag is `v` plus the version (`v0.1.42`). The release step creates the tag
 when it publishes, so a tag means the build passed and the feed points at it.
 
+## 0.1.45 - automatic updates, and an update check that keeps out of the way
+
+Not released. Built and tested on the runner.
+
+What changed: the counter updates itself. It checks for a new version two minutes after launch and
+every four hours, downloads it in the background, and installs it when the counter closes. No
+dialog, no button. If a bill, a draft, a sheet, a print or a sync is in progress it refuses to
+install and waits for the next close, and it writes the reason to `ck-update.log`. The nightly
+quiet hour applies a downloaded update when the counter is idle, which is how it lands on a machine
+that is never closed.
+
+- `lan-patch19.mjs` - arms electron-updater (autoDownload, autoInstallOnAppQuit), adds the quit
+  guard, the `CK_UPDATE_FEED` override for tests, and the `POST /ck/pos-state` route the page uses
+  to say whether it is busy.
+- `pagebridge.js` - posts the busy state every 4 s using the same conditions as the idle reload.
+- `lan-patch20.mjs` - first check moved from 15 s to 2 minutes, and skipped with a 10 minute
+  backoff whenever the counter is busy.
+
+Measured, 0.1.45, file-port printer, network dead:
+
+| what | bytes at the port | print call | tap to first byte |
+| --- | --- | --- | --- |
+| bill cold | 65,541 | 2,084 ms | 2,964 ms |
+| bill warm | 66,047 | 598 ms / 532 ms | 1,034 ms / 1,949 ms |
+| KOT cold | 16,363 | 551 ms | 1,957 ms |
+| KOT warm | 16,363 | 510 ms | 1,952 ms |
+| counter's own Print bill | 68,199 | 580 ms | 2,586 ms |
+
+Why the two minute delay: 0.1.44 checked at 15 s and its first print of a session measured 4.9 s
+and 6.6 s against 1.4-1.6 s on 0.1.43, with the main process blocked for up to 2.5 s. The check was
+the only new work in the main process. With the check moved past the measurement window the first
+print is back to 2.5-3.0 s. That is consistent, not isolated: the check never ran during the
+0.1.45 run, so a forced-early-check build would be needed to prove the link outright.
+
+
+## 0.1.43 - diagnostic build, not released
+
+Built and tested to settle one question: does the shell's preload actually load? The shell log
+printed "Unable to load preload script" on every launch even after the counter window was set to
+`sandbox: false`, so the preload set `window.__ckPreload = 'v1'` and the page bridge reported it.
+
+Result: `docStats.preload` is `v1`. The preload loads, `window.print` and the printer helpers it
+provides are in place, and the console line is noise from a second load attempt, not a broken
+preload. Every print path on the counter goes through the shell's receipt printer, so nothing was
+falling back to the browser dialog.
+
+Same shell as 0.1.42 otherwise, so the numbers repeat it, on the same runner and printer:
+
+| what | bytes at the port | print call | tap to first byte |
+| --- | --- | --- | --- |
+| bill cold | 65,541 | 1,405 ms | 2,288 ms |
+| bill warm | 65,865 | 485 ms / 459 ms | 832 ms / 1,742 ms |
+| KOT cold | 16,066 | 1,012 ms | 2,557 ms |
+| KOT warm | 16,066 | 407 ms | 1,663 ms |
+| counter's own Print bill | 67,676 | 471 ms | 2,606 ms |
+
+Raw write of the same bytes to the port: 1 ms. Zero network requests from the receipt window.
+
+One thing this run showed that the earlier one did not: the page's own render step sometimes spikes
+to about 1 s (986 ms and 1,251 ms here, against 17-34 ms usually). That spike, not the print call,
+is what pushes a tap past one second. The offline job also reports its `receipt_sized_not_a_page`
+flag as false while the port received 69,892 bytes, so that flag is misreading its own evidence;
+the bill itself printed.
+
 ## 0.1.42 - the receipt the page builds, printed by the shell
 
 Published. Feed serves this version.
