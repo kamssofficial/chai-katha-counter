@@ -1,0 +1,36 @@
+name: Cancel queued runs
+# Housekeeping: every workflow file in this repo watches the same shell paths, so one commit
+# starts dozens of runs and the Windows queue fills up. This cancels every queued run except
+# the one named, so the run that matters gets a runner.
+on:
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: run id to leave alone
+        required: true
+        default: '0'
+permissions:
+  actions: write
+  contents: read
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cancel queued runs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP: ${{ inputs.keep }}
+        run: |
+          set -e
+          gh run list --repo "${{ github.repository }}" --status queued --limit 200 --json databaseId,workflowName,headBranch \
+            --jq '.[] | "\(.databaseId) \(.workflowName)"' > queued.txt || true
+          total=$(wc -l < queued.txt)
+          echo "queued: $total, keeping $KEEP"
+          n=0
+          while read -r id name; do
+            [ -z "$id" ] && continue
+            if [ "$id" = "$KEEP" ]; then echo "keep $id $name"; continue; fi
+            gh run cancel "$id" --repo "${{ github.repository }}" >/dev/null 2>&1 && n=$((n+1)) || true
+          done < queued.txt
+          echo "cancelled $n of $total"
+          echo "::notice title=CANCELQUEUE::cancelled=$n kept=$KEEP total=$total"
