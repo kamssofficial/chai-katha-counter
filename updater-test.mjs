@@ -1,3 +1,5 @@
+// Runs as an ES module: the repo's package.json declares type module, so require()
+// is not available here. Imports only.
 // Does a counter on an older build pick up the feed build by itself, and does an
 // open bill stop the install until the next close?
 //
@@ -15,12 +17,26 @@
 //   CK_APP_NAME  product name, default "Chai Katha Counter"
 //   CK_PKG_NAME  package name, default "chai-katha-counter" (the userData folder name)
 
-const fs = require('fs');
-const path = require('path');
-const http = require('http');
-const os = require('os');
-const { execFileSync, spawn } = require('child_process');
-const { chromium } = require('playwright');
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import os from 'node:os';
+import { execFileSync, spawn } from 'node:child_process';
+
+// Whatever happens, leave a report behind. A run that dies without one tells
+// nobody why it died, which is what happened the first time this test ran.
+const bail = (why, detail) => {
+  const out = { ok: false, error: why, errorDetail: detail || null, at: new Date().toISOString() };
+  try { fs.writeFileSync('updater-report.json', JSON.stringify(out, null, 1)); } catch (e) {}
+  try { console.log('::error title=UPDATERREPORT::' + JSON.stringify(out).replace(/\n/g, ' ')); } catch (e) {}
+  console.error('UPDATER TEST STOPPED: ' + why + ' ' + JSON.stringify(detail || {}));
+  process.exit(1);
+};
+process.on('uncaughtException', (e) => bail('uncaught: ' + String((e && e.stack) || e)));
+process.on('unhandledRejection', (e) => bail('unhandled rejection: ' + String((e && e.stack) || e)));
+
+let chromium = null;
+try { chromium = (await import('playwright')).chromium; } catch (e) { bail('playwright is not installed in the job', { error: String((e && e.message) || e) }); }
 
 const DIST_OLD = process.env.CK_DIST_OLD || 'dist-old';
 const DIST_NEW = process.env.CK_DIST_NEW || 'dist-new';
