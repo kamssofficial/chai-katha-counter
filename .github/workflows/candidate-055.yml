@@ -197,6 +197,10 @@ jobs:
         shell: pwsh
         env:
           CK_PROFILE: ${{ runner.temp }}\ck-profile
+          # The test printer is a PDF driver, which never lets a RAW job reach its port, so
+          # the shell keeps the exact bytes it hands the spooler and the test reads the slip
+          # back from those. Test hook only: unset in the shop.
+          CK_RAW_DUMP: ${{ runner.temp }}\ck-raw.bin
         run: |
           npm init -y | Out-Null
           npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
