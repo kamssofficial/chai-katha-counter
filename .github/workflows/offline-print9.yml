@@ -1,0 +1,47 @@
+name: Offline print diagnosis v9
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install the published 0.1.38 counter
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/kamssofficial/chai-katha-counter/releases/download/v0.1.38/Chai-Katha-Counter-Setup-0.1.38.exe" -OutFile "$env:RUNNER_TEMP\ck.exe"
+          Start-Process -FilePath "$env:RUNNER_TEMP\ck.exe" -ArgumentList '/S','/D=C:\CK' -Wait
+          $exe = (Get-ChildItem 'C:\CK' -Filter *.exe | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1).FullName
+          if (-not $exe) { throw 'no counter exe found after install' }
+          "CK_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "exe: $exe"
+      - name: Add a test printer on a file port
+        shell: pwsh
+        run: |
+          Start-Service Spooler -ErrorAction SilentlyContinue
+          $out = "$env:RUNNER_TEMP\ck-out.prn"
+          New-Item -ItemType File -Path $out -Force | Out-Null
+          Add-PrinterPort -Name $out -ErrorAction Stop
+          $drv = (Get-PrinterDriver | Where-Object { $_.Name -like '*Generic*Text*' } | Select-Object -First 1).Name
+          if (-not $drv) { $drv = 'Microsoft Print To PDF' }
+          Add-Printer -Name CKTest -DriverName $drv -PortName $out -ErrorAction Stop
+          rundll32 printui.dll,PrintUIEntry /y /n "CKTest"
+          "CK_PRINT_FILE=$out" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "driver: $drv"
+      - name: Run the offline print diagnosis
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-profile
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+          node offline-print4.mjs
+      - name: Report the print file size
+        if: always()
+        shell: pwsh
+        run: |
+          $f = "$env:RUNNER_TEMP\ck-out.prn"
+          if (Test-Path $f) { Write-Host "print file bytes: $((Get-Item $f).Length)" } else { Write-Host 'no print file' }
