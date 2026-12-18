@@ -272,7 +272,13 @@ const closeApp = async (pid) => {
     if (!deferred) return fail('the shell did not say it deferred the install', { log: log2.text.split('\n').slice(-12) });
     if (!afterBusy.startsWith(oldV)) return fail('the update installed while a bill was open', { afterBusy });
 
-    // 3. closing with nothing open must install the newer build
+    // 3. closing with nothing open must install the newer build.
+    // The update log is appended across launches, so a stale "downloaded" line from the
+    // first launch would make this step quit before the fresh download is ready. Clear it
+    // first: from here on, that line can only come from this launch.
+    let logCleared = false;
+    for (const p of updateLogPaths()) { try { if (fs.existsSync(p)) { fs.rmSync(p); logCleared = true; } } catch (e) {} }
+    step('update log cleared before the clean close', { logCleared });
     const app2 = launch(exe, `http://127.0.0.1:${FEED_PORT}`);
     step('relaunched', { pid: app2.pid });
     const log3 = await waitForLog('downloaded ' + newV, 240000);
@@ -297,7 +303,9 @@ const closeApp = async (pid) => {
       await sleep(3000);
     }
     const log4 = readUpdateLog();
-    step('installed version', { afterVersion, expected: newV, logTail: log4.text.split('\n').slice(-10) });
+    out.cleanCloseLog = log4.text.split('\n').slice(-12);
+    out.cleanCloseSaid = { deferred: log4.text.indexOf('install deferred') >= 0, installOnClose: log4.text.indexOf('install on this close') >= 0 };
+    step('installed version', { afterVersion, expected: newV, said: out.cleanCloseSaid, logTail: log4.text.split('\n').slice(-10) });
     if (!afterVersion.startsWith(newV)) return fail('the newer build did not install on a clean close', { afterVersion, expected: newV });
 
     out.ok = true;
