@@ -7,6 +7,41 @@ dead. A version only appears here after it passed its own gate and the feed serv
 Feed and tag naming: the tag is `v` plus the version (`v0.1.42`). The release step creates the tag
 when it publishes, so a tag means the build passed and the feed points at it.
 
+## 0.1.49 - automatic updates, proven end to end
+
+Published. Feed serves this version, tag v0.1.49.
+
+What changed since 0.1.45: the quit path is reachable in tests only (CK_TEST), the counter's own
+server logs every POST it receives, and the update check waits two minutes so it never competes
+with the first bill of the day.
+
+Proven on the Windows runner, in the counter's own log, on an installed 0.1.48 pointed at a local
+0.1.49:
+
+1. the counter downloaded the new build by itself and wrote it to its pending folder, with nobody
+   touching the machine;
+2. with a bill open it refused to install on quit and said so: "install deferred, view", then
+   "Update will not be installed on quit because autoInstallOnAppQuit is set to false". The
+   installed version read back 0.1.48.0;
+3. after a clean quit it installed: "install on this close", "Auto install update on quit",
+   "Executing: ...0.1.49.exe with args: --updated,/S", and the installed version then read
+   0.1.49.0.
+
+Printing gate on the same build: first print of the session 2,500 ms, warm bills and KOTs under a
+second of printer call, receipts the right size, no network from the receipt window.
+
+Feed check: /releases/latest resolves to v0.1.49, latest.yml names
+Chai-Katha-Counter-Setup-0.1.49.exe, and that file downloads at 83,289,875 bytes with sha512
+0KZzZqY0Dzk3OnWLCyoNmY41ny7gihfxF/Dn3nCg7Aq30KBvUOXfkbPCrW4BBmjIRaxZ+zX6F6R8yHev0LKsQQ==,
+identical to the feed.
+
+Two limits worth keeping in view. A counter that is never closed never reaches the quit that
+installs an update, so the 3:30 AM quiet hour is the path that matters in practice; it calls the
+same install, and its own trigger has not been proven on the runner yet. And 0.1.42, the build the
+shop is running today, has self-update switched off, so this release needs one manual install
+before automatic updates begin.
+
+
 ## 0.1.45 - automatic updates, and an update check that keeps out of the way
 
 Not released. Built and tested on the runner.
