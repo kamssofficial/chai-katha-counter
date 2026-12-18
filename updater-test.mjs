@@ -124,13 +124,34 @@ const serveFeed = () => new Promise((resolve) => {
   server.listen(FEED_PORT, '127.0.0.1', () => resolve(server));
 });
 
+// Closing the window from inside the page is the close a person does, and it is
+// the one that reliably reaches before-quit. CloseMainWindow left the app running
+// on this runner.
+const closeViaPage = async (p) => {
+  try { await p.evaluate(() => window.close()); return true; } catch (e) { return false; }
+};
+const waitGone = async (ms) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    let n = 0;
+    try { n = Number(execFileSync('powershell', ['-NoProfile', '-Command',
+      `@(Get-Process -Name '${APP_NAME}' -ErrorAction SilentlyContinue).Count`], { encoding: 'utf8' }).trim()); } catch (e) { n = 0; }
+    if (!n) return true;
+    await sleep(1500);
+  }
+  return false;
+};
 const launch = (exe, feed) => spawn(exe, ['--remote-debugging-port=' + CDP_PORT], {
   env: Object.assign({}, process.env, { CK_UPDATE_FEED: feed, CK_TEST: '1' }),
   detached: false,
   stdio: 'ignore',
 });
 
-const closeApp = async () => {
+// Closing the main window does not quit this app: the warmed receipt window keeps
+// it alive, which is what keeps phone printing working. A graceful taskkill asks
+// every window of the process to close, which is the quit a person gets.
+const closeApp = async (pid) => {
+  try { execFileSync('taskkill', ['/PID', String(pid)], { stdio: 'ignore' }); } catch (e) {}
   try {
     execFileSync('powershell', ['-NoProfile', '-Command',
       `Get-Process -Name '${APP_NAME}' -ErrorAction SilentlyContinue | ForEach-Object { $_.CloseMainWindow() | Out-Null }`]);
@@ -190,6 +211,9 @@ const closeApp = async () => {
       const ctx = browser.contexts()[0];
       const pages = ctx.pages();
       page = pages.find((p) => (p.url() || '').indexOf('41739') >= 0) || pages[0] || (await ctx.waitForEvent('page', { timeout: 60000 }));
+      // The POS asks before it closes with a bill open. Answer it the way the person
+      // at the counter would, otherwise the app never reaches the quit it is testing.
+      page.on('dialog', async (d) => { try { out.dialogs = (out.dialogs || []).concat([{ type: d.type(), message: String(d.message() || '').slice(0, 200) }]); await d.accept(); } catch (e) {} });
       await page.waitForLoadState('domcontentloaded').catch(() => {});
       await page.waitForTimeout(9000);
       if (await page.evaluate(() => !!document.querySelector('.ck-name-gate, #ckNameGate'))) {
@@ -214,7 +238,9 @@ const closeApp = async () => {
     if (!opened.ok) return fail('could not open a bill to test the deferral', opened);
     await sleep(6000); // let the page report its state to the shell
 
-    const closedBusy = await closeApp();
+    await closeViaPage(page);
+    await sleep(3000);
+    const closedBusy = (await closeApp(app.pid)) || (await waitGone(40000));
     await sleep(5000);
     const afterBusy = exeVersion(exe);
     const log2 = readUpdateLog();
@@ -230,7 +256,17 @@ const closeApp = async () => {
     const log3 = await waitForLog('downloaded ' + newV, 240000);
     step('downloaded again', { ready: log3.text.indexOf('downloaded ' + newV) >= 0 });
     await sleep(4000);
-    const closedClean = await closeApp();
+    let page2 = null;
+    try {
+      for (let i = 0; i < 45; i++) { try { const r = await fetch('http://127.0.0.1:' + CDP_PORT + '/json/version'); if (r.ok) break; } catch (e) {} await sleep(2000); }
+      const b2 = await chromium.connectOverCDP('http://127.0.0.1:' + CDP_PORT);
+      const c2 = b2.contexts()[0];
+      const ps2 = c2.pages();
+      page2 = ps2.find((p) => (p.url() || '').indexOf('41739') >= 0) || ps2[0] || null;
+    } catch (e) {}
+    if (page2) await closeViaPage(page2);
+    await sleep(3000);
+    const closedClean = (await closeApp(app2.pid)) || (await waitGone(40000));
     step('closed with nothing open', { closedClean });
     let afterVersion = '';
     for (let i = 0; i < 40; i++) {
