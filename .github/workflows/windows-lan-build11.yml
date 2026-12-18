@@ -1,0 +1,23 @@
+name: Build counter 0.1.33 LAN print gate v2
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Fetch the counter page from the live site
+        run: node fetch-site.js
+      - name: Apply the shell changes
+        run: node lan-patch8.mjs
+      - name: Install
+        run: npm install --no-audit --no-fund
+      - name: Build and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win --publish always
