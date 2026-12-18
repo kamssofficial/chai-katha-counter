@@ -4,8 +4,18 @@ on:
   # a push that touches the shell patch, the bridge or the tests builds and tests
   # straight away, so a change cannot sit untested in the repo
   push:
-    # every push builds and tests. A path filter looked tidy and then quietly
-    # skipped the runs, which is worse than spending a few runner minutes.
+    # Only my own files. The page agent pushes the web bundle and tools to this same
+    # repo under the same instruction, and its commits must not start this pipeline or
+    # reach the publish job.
+    paths:
+      - 'lan-patch*.mjs'
+      - 'pagebridge.js'
+      - 'lan13.js'
+      - 'fetch-site.js'
+      - 'lan-test15.mjs'
+      - 'offline-print5.mjs'
+      - 'updater-test.mjs'
+      - '.github/workflows/candidate-053.yml'
 permissions:
   contents: write
 jobs:
