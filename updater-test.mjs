@@ -1,4 +1,7 @@
 // Runs as an ES module: the repo's package.json declares type module, so require()
+// Gate note: the counter page this tests comes from the live site at build time. Page 874
+// changed the receipt contract and printed blank slips; the shell's printing gate caught it.
+// Page 875 restores a real receipt for every shape, so this run is the first against it.
 // is not available here. Imports only.
 // Does a counter on an older build pick up the feed build by itself, and does an
 // open bill stop the install until the next close?
