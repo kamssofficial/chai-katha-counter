@@ -20,6 +20,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           KEEP: ${{ inputs.keep }}
+          SELF: ${{ github.run_id }}
         run: |
           set -e
           gh run list --repo "${{ github.repository }}" --status queued --limit 200 --json databaseId,workflowName,headBranch \
@@ -30,6 +31,9 @@ jobs:
           while read -r id name; do
             [ -z "$id" ] && continue
             if [ "$id" = "$KEEP" ]; then echo "keep $id $name"; continue; fi
+            # Never cancel this run: it can still be listed as queued while its own job starts,
+            # and cancelling itself is what killed the last two attempts after the first line.
+            if [ "$id" = "$SELF" ]; then echo "self $id $name"; continue; fi
             gh run cancel "$id" --repo "${{ github.repository }}" >/dev/null 2>&1 && n=$((n+1)) || true
           done < queued.txt
           echo "cancelled $n of $total"
