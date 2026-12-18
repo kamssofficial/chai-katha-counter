@@ -26,7 +26,7 @@ module.exports = `(function(){
         var m = doc.match(/<style>([\\s\\S]*?)<\\/style>/);
         var tp = document.getElementById('thermalPage');
         var a = document.getElementById('printArea');
-        return { doc:doc.length, style:(m?m[1].length:-1), tp:(tp?tp.textContent.length:-1), area:(a?a.outerHTML.length:-1),
+        return { preload:(typeof window.__ckPreload!=='undefined'?window.__ckPreload:'missing'), doc:doc.length, style:(m?m[1].length:-1), tp:(tp?tp.textContent.length:-1), area:(a?a.outerHTML.length:-1),
                  fontFace:(doc.match(/@font-face/g)||[]).length, remote:(doc.match(/https?:\\/\\//g)||[]).length };
       }catch(e){ return { err:String((e&&e.message)||e) }; }
     };
