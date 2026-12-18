@@ -30,6 +30,29 @@ module.exports = `(function(){
                  fontFace:(doc.match(/@font-face/g)||[]).length, remote:(doc.match(/https?:\\/\\//g)||[]).length };
       }catch(e){ return { err:String((e&&e.message)||e) }; }
     };
+    // 0.1.44: the shell installs a downloaded app update when the counter
+    // closes, and only when nothing is open. Tell it, every few seconds, whether
+    // the POS is in the middle of something.
+    window.__ckBusyWhy = function(){
+      try{
+        if (typeof S === 'undefined') return 'no-state';
+        if (S.view !== 'home' || S.editOrderId || S.pendingPick || S.printedEdit) return 'view';
+        if (Object.values(S.cart || {}).some(function(x){ return x && x.qty > 0; })) return 'cart';
+        var sheet = document.getElementById('sheetRoot');
+        if (sheet && sheet.children.length) return 'sheet';
+        if (typeof pendingPrints !== 'undefined' && pendingPrints) return 'printing';
+        return '';
+      }catch(e){ return 'err'; }
+    };
+    try{
+      setInterval(function(){
+        var why = '';
+        try{ why = window.__ckBusyWhy() || ''; }catch(e){ why = 'err'; }
+        try{
+          fetch('/ck/pos-state', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ busy: !!why, why: why }) }).catch(function(){});
+        }catch(e){}
+      }, 4000);
+    }catch(e){}
     return 'installed';
   }catch(e){ return 'failed: '+String((e&&e.message)||e); }
 })()`;
