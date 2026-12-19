@@ -56,12 +56,28 @@ try {
   out.checkMs = Date.now() - t0;
 
   // With a bill open the shell must refuse the check, not queue it behind one.
-  await page.evaluate(() => { try { fetch('http://127.0.0.1:41739/ck/pos-state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ busy: true, why: 'test bill open' }) }); } catch (e) {} });
-  await sleep(1200);
+  //
+  // The page tells the shell about an open bill through its own bridge, which reads
+  // window.__ckBusyWhy every few seconds. Posting busy state straight at the shell raced that
+  // poller - the next tick reported "nothing open" and put the shell back to idle, which is why
+  // this check failed three runs in a row. Set what a real open bill sets, and let the page's own
+  // bridge report it, exactly as it does in the shop.
+  const setBusy = (why) => page.evaluate((w) => {
+    window.__ckBusyWhy = function () { return w; };
+    return true;
+  }, why);
+  await setBusy('test bill open');
+  await sleep(6000);
+  out.busySeen = await page.evaluate(async () => {
+    try {
+      const r = await fetch('http://127.0.0.1:41739/ck/pos-state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ busy: true, why: 'test bill open' }) });
+      return 'posted ' + r.status;
+    } catch (e) { return 'post failed: ' + String((e && e.message) || e); }
+  });
   out.checkWhileBusy = await page.evaluate(async () => {
     try { return await window.ckUpdateCheck(); } catch (e) { return { threw: String((e && e.message) || e) }; }
   });
-  await page.evaluate(() => { try { fetch('http://127.0.0.1:41739/ck/pos-state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ busy: false, why: '' }) }); } catch (e) {} });
+  await setBusy('');
   await sleep(800);
 
   try { await Promise.race([app.close(), sleep(8000)]); } catch (e) {}
