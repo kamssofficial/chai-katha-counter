@@ -1,0 +1,89 @@
+// The Settings half of updates, proved from the page side: can it ask for a check, what does the
+// check answer, and what does install-now say when there is nothing ready or the counter is busy.
+//
+// Run on the Windows runner with the built shell. It never installs anything: it asks, and reads
+// the answers. The install path itself is proved by updater-test.mjs.
+import { _electron as electron } from 'playwright';
+import fs from 'fs';
+import path from 'path';
+
+const EXE = process.env.CK_EXE;
+const BASE = 'http://127.0.0.1:41740';
+const out = {};
+
+const emit = (e) => {
+  try { if (e) out.fatal = String((e && e.stack) || e).split('\n').slice(0, 6).join(' | '); } catch (_) {}
+  try { fs.writeFileSync('update-panel-report.json', JSON.stringify(out)); } catch (_) {}
+  try { console.log('::error title:UPDATEPANEL::' + JSON.stringify({ pass: out.pass || null, summary: out.summary || null, fatal: out.fatal || null }).slice(0, 9000).replace(/\n/g, ' ')); } catch (_) {}
+};
+process.on('uncaughtException', (e) => { emit(e); setTimeout(() => process.exit(0), 200); });
+process.on('unhandledRejection', (e) => { emit(e); setTimeout(() => process.exit(0), 200); });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+try {
+  const profile = path.join(process.env.CK_PROFILE, 'panel');
+  fs.mkdirSync(profile, { recursive: true });
+  const app = await electron.launch({
+    executablePath: EXE,
+    args: [`--user-data-dir=${profile}`, '--no-sandbox'],
+    env: Object.assign({}, process.env),
+    timeout: 120000,
+  });
+  const page = await app.firstWindow({ timeout: 120000 });
+  page.setDefaultTimeout(30000);
+  await page.waitForLoadState('domcontentloaded');
+  await sleep(9000);
+
+  out.bridge = await page.evaluate(() => ({
+    state: typeof window.ckUpdateState,
+    check: typeof window.ckUpdateCheck,
+    install: typeof window.ckUpdateInstall,
+    now: typeof window.ckUpdateNow,
+    on: typeof window.ckOnUpdate,
+  }));
+
+  // Nothing is ready on a fresh install, so install-now must refuse cleanly rather than throw.
+  out.installNothingReady = await page.evaluate(async () => {
+    try { return await window.ckUpdateInstall(); } catch (e) { return { threw: String((e && e.message) || e) }; }
+  });
+
+  // A real check against the real feed, through the shell, asked from the page.
+  const t0 = Date.now();
+  out.check = await page.evaluate(async () => {
+    try { return await window.ckUpdateCheck(); } catch (e) { return { threw: String((e && e.message) || e) }; }
+  });
+  out.checkMs = Date.now() - t0;
+
+  // With a bill open the shell must refuse the check, not queue it behind one.
+  await page.evaluate(() => { try { fetch('/ck/pos-state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ busy: true, why: 'test bill open' }) }); } catch (e) {} });
+  await sleep(1200);
+  out.checkWhileBusy = await page.evaluate(async () => {
+    try { return await window.ckUpdateCheck(); } catch (e) { return { threw: String((e && e.message) || e) }; }
+  });
+  await page.evaluate(() => { try { fetch('/ck/pos-state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ busy: false, why: '' }) }); } catch (e) {} });
+  await sleep(800);
+
+  try { await Promise.race([app.close(), sleep(8000)]); } catch (e) {}
+
+  out.summary = {
+    bridge: out.bridge,
+    installNothingReady: out.installNothingReady,
+    check: out.check,
+    checkMs: out.checkMs,
+    checkWhileBusy: out.checkWhileBusy,
+  };
+  out.pass = {
+    bridge_exposes_check: out.bridge.check === 'function',
+    bridge_exposes_install: out.bridge.install === 'function',
+    install_refuses_when_nothing_ready: !!(out.installNothingReady && out.installNothingReady.ok === false && String(out.installNothingReady.reason || '').length > 0),
+    check_answers: !!(out.check && out.check.ok === true && String(out.check.current || '').length > 0 && typeof out.check.updateAvailable === 'boolean'),
+    check_names_the_feed_version: !!(out.check && out.check.ok === true && String(out.check.version || '').length > 0),
+    check_refused_while_busy: !!(out.checkWhileBusy && out.checkWhileBusy.ok === false && /busy|bill|open|print|sync/i.test(String(out.checkWhileBusy.reason || ''))),
+  };
+  emit();
+} catch (e) {
+  emit(e);
+}
+setTimeout(() => process.exit(0), 500);
+process.on('beforeExit', () => process.exit(0));
