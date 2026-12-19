@@ -21,17 +21,31 @@ setTimeout(() => { emit(new Error('watchdog')); process.exit(0); }, Number(proce
 
 // ---- the input helper: one JSON command per line, one "ok" per line back
 const input = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.resolve('input.ps1')], { stdio: ['pipe', 'pipe', 'inherit'] });
-const waiters = [];
+const waiters = {};
 let buf = '';
 input.stdout.on('data', (d) => {
   buf += String(d);
   let i;
   while ((i = buf.indexOf('\n')) >= 0) {
     const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-    const w = waiters.shift(); if (w) w(line);
+    const m = line.match(/^(ok|err|unknown)\s+(\d+)/);
+    if (!m) { out.helperNoise = (out.helperNoise || '') + line.slice(0, 120) + ' | '; continue; }
+    const w = waiters[m[2]];
+    if (w) w(m[1] === 'ok' ? 'ok' : line);
   }
 });
-const cmd = (o) => new Promise((res) => { waiters.push(res); try { input.stdin.write(JSON.stringify(o) + '\n'); } catch (e) { res('err ' + e.message); } });
+// A helper that never answers must not stall the take: every command has its own clock.
+let seq = 0;
+const cmd = (o) => new Promise((res) => {
+  const id = String(++seq);
+  let done = false;
+  const finish = (v) => { if (!done) { done = true; delete waiters[id]; res(v); } };
+  waiters[id] = finish;
+  setTimeout(() => finish('timeout'), o.op === 'sleep' ? (o.ms || 1000) + 5000 : 9000);
+  try { input.stdin.write(JSON.stringify(Object.assign({ id: id }, o)) + '\n'); } catch (e) { finish('err ' + e.message); }
+});
+input.stderr.on('data', (d) => { out.helperErr = (out.helperErr || '') + String(d).slice(0, 300); });
+const helperAlive = async () => cmd({ op: 'sleep', ms: 60 });
 const moveTo = (x, y, ms) => cmd({ op: 'move', x, y, ms: ms || 550 });
 const clickAt = (x, y, ms) => cmd({ op: 'click', x, y, ms: ms || 550 });
 const typeText = (t) => cmd({ op: 'type', text: t });
@@ -118,6 +132,8 @@ try {
     } catch (e) { return []; }
   });
 
+  out.helper = await helperAlive();
+  if (out.helper !== 'ok') { emit(new Error('the input helper is not answering: ' + out.helper)); process.exit(0); }
   await startRec();
 
   // 1. open a table and add a few items
