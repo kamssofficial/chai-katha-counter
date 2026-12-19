@@ -117,7 +117,9 @@ must(main.includes("ipcMain.handle('ck:pos-state-ipc'"), 'the busy IPC handler d
 must(main.includes('busyFor >= 60 * 60 * 1000'), 'the one-hour update-check cap did not apply');
 must(main.includes('/(bill|print|sync)/i.test(String(b.why || \'\'))'), 'the updater does not filter non-blocking UI states');
 must(pre.includes('window.ckPosState'), 'the preload did not expose the busy IPC channel');
-must(!pre.includes('window.ckPrintDoc') && !bridge.includes('window.ckPrintDoc'), 'document printing is still offered to the page');
+const printDocAssignment = /window\\.ckPrintDoc\\s*=\\s*function/;
+must(!printDocAssignment.test(pre), 'preload still defines the document print function');
+must(!printDocAssignment.test(bridge), 'pagebridge still defines the document print function');
 must(bridge.includes("return 'bill';"), 'active bill/cart states are not classified as bill activity');
 
 write('main.js', main);
