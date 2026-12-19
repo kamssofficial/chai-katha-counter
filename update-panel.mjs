@@ -14,7 +14,7 @@ const out = {};
 const emit = (e) => {
   try { if (e) out.fatal = String((e && e.stack) || e).split('\n').slice(0, 6).join(' | '); } catch (_) {}
   try { fs.writeFileSync('update-panel-report.json', JSON.stringify(out)); } catch (_) {}
-  try { console.log('::error title:UPDATEPANEL::' + JSON.stringify({ pass: out.pass || null, summary: out.summary || null, fatal: out.fatal || null }).slice(0, 9000).replace(/\n/g, ' ')); } catch (_) {}
+  try { console.log('::error title=UPDATEPANEL::' + JSON.stringify({ pass: out.pass || null, summary: out.summary || null, fatal: out.fatal || null }).slice(0, 9000).replace(/\n/g, ' ')); } catch (_) {}
 };
 process.on('uncaughtException', (e) => { emit(e); setTimeout(() => process.exit(0), 200); });
 process.on('unhandledRejection', (e) => { emit(e); setTimeout(() => process.exit(0), 200); });
