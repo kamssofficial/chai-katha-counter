@@ -54,10 +54,11 @@ jobs:
         env:
           CK_PROFILE: ${{ runner.temp }}\ck-matrix-p
           CK_RAW_DUMP: ${{ runner.temp }}\ck-raw-p.bin
+          CK_WATCHDOG_MS: '900000'
         run: |
           npm init -y | Out-Null
           npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
-          node matrix.mjs 2>&1 | Out-String | Write-Host
+          node matrix.mjs
           if (Test-Path matrix-report-P.json) { Get-Content matrix-report-P.json -Raw | Write-Host }
 
   live:
@@ -103,8 +104,9 @@ jobs:
         env:
           CK_PROFILE: ${{ runner.temp }}\ck-matrix-l
           CK_RAW_DUMP: ${{ runner.temp }}\ck-raw-l.bin
+          CK_WATCHDOG_MS: '900000'
         run: |
           npm init -y | Out-Null
           npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
-          node matrix.mjs 2>&1 | Out-String | Write-Host
+          node matrix.mjs
           if (Test-Path matrix-report-L.json) { Get-Content matrix-report-L.json -Raw | Write-Host }
