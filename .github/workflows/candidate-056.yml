@@ -237,6 +237,7 @@ jobs:
       - name: Gate the Settings answers
         shell: pwsh
         run: |
+          if (-not (Test-Path update-panel-report.json)) { throw 'the panel test wrote no report' }
           $r = Get-Content update-panel-report.json -Raw | ConvertFrom-Json
           if ($r.fatal) { throw ("the panel test did not finish: " + $r.fatal) }
           if (-not $r.pass) { throw 'the panel test wrote no verdict' }
@@ -244,6 +245,7 @@ jobs:
           $bad = @()
           foreach ($k in $want) { if (-not $r.pass.PSObject.Properties[$k] -or -not $r.pass.$k) { $bad += $k } }
           Write-Host ("panel: " + ($r.summary | ConvertTo-Json -Compress -Depth 6))
+          Write-Host ('::error title=PANELNUMBERS::' + ($r.summary | ConvertTo-Json -Compress -Depth 6))
           if ($bad.Count -gt 0) { throw ("update panel gate failed: " + ($bad -join ', ')) }
           Write-Host 'Settings can ask for a check and for an install'
       - name: Print file size at the end
@@ -283,12 +285,32 @@ jobs:
               return ([BitConverter]::ToString($sha.ComputeHash($ms.ToArray())) -replace '-', '').Substring(0, 16)
             } catch { return 'unreadable: ' + $_.Exception.Message }
           }
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/kamssofficial/chai-katha-counter/releases/download/v0.1.22/Chai-Katha-Counter-Setup-0.1.22.exe' -OutFile old.exe
-          $p = Start-Process -FilePath (Resolve-Path old.exe).Path -ArgumentList '/S' -Wait -PassThru
-          Write-Host ("0.1.22 installer exit " + $p.ExitCode)
-          $old = $null
-          for ($i = 0; $i -lt 30; $i++) { Start-Sleep -Seconds 2; $old = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($old) { break } }
-          if (-not $old) { Write-Host '::error title=LIVEPROOF::0.1.22 did not install'; exit 1 }
+          $err = @()
+          $oldOk = $false
+          for ($try = 1; $try -le 3 -and -not $oldOk; $try++) {
+            try {
+              Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/kamssofficial/chai-katha-counter/releases/download/v0.1.22/Chai-Katha-Counter-Setup-0.1.22.exe' -OutFile old.exe -ErrorAction Stop
+            } catch { $err += "download try $try threw: $($_.Exception.Message)" }
+            $sz = 0
+            if (Test-Path old.exe) { $sz = (Get-Item old.exe).Length }
+            Write-Host "old.exe $sz bytes on try $try"
+            if ($sz -lt 50000000) { $err += "old.exe only $sz bytes on try $try"; Remove-Item old.exe -ErrorAction SilentlyContinue; Start-Sleep -Seconds 5; continue }
+            try {
+              $p = Start-Process -FilePath (Resolve-Path old.exe).Path -ArgumentList '/S' -Wait -PassThru -ErrorAction Stop
+              $err += "installer try $try exit $($p.ExitCode)"
+            } catch { $err += "installer try $try threw: $($_.Exception.Message)" }
+            for ($i = 0; $i -lt 45; $i++) {
+              Start-Sleep -Seconds 2
+              $old = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($old) { $oldOk = $true; break }
+            }
+            if (-not $oldOk) { $err += "no exe 90s after try $try"; Start-Sleep -Seconds 5 }
+          }
+          if (-not $oldOk) {
+            $seen = @(Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 10 | ForEach-Object { $_.FullName })
+            Write-Host ('::error title=LIVEPROOF::0.1.22 did not install :: ' + (($err -join ' | ')) + ' :: seen ' + (($seen -join ' | ')))
+            exit 1
+          }
           $oldIcon = & $IconHash $old.FullName
           Write-Host ("0.1.22 at " + $old.FullName + " icon " + $oldIcon + " version " + $old.VersionInfo.ProductVersion)
           $setup = (Get-ChildItem dist-new -Filter '*.exe' | Select-Object -First 1).FullName
