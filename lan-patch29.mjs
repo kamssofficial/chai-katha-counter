@@ -33,7 +33,7 @@ const printHandler = [
   "    if (typeof h !== 'function') return { ok: false, reason: 'receipt printer is not ready' };",
   "    try { return await h(html); } catch (e) { return { ok: false, reason: String((e && e.message) || e) }; }",
   "  });",
-].join('\\n');
+].join('\n');
 const busyHandler = [
   '  // 0.1.55: the page cannot reach loopback because its own CSP forbids it; accept busy state over preload IPC.',
   "  ipcMain.handle('ck:pos-state-ipc', (event, msg) => {",
@@ -42,8 +42,8 @@ const busyHandler = [
   "    globalThis.__ckPosBusy = { busy: !!m.busy, why: String(m.why || ''), at: Date.now() };",
   '    return { ok: true };',
   '  });',
-].join('\\n');
-main = main.replace(handlerAnchor, handlerAnchor + '\\n' + printHandler + '\\n' + busyHandler);
+].join('\n');
+main = main.replace(handlerAnchor, handlerAnchor + '\n' + printHandler + '\n' + busyHandler);
 // ---- 2. the preload offers it to the page --------------------------------------
 must(pre.includes('window.ckUpdateNow'), 'the preload is not the one this patch expects');
 if (!pre.includes('window.ckPosState')) {
