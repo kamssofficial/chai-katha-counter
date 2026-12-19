@@ -265,22 +265,36 @@ jobs:
         run: |
           set -e
           V=$(grep '^version:' dist/latest.yml | awk '{print $2}')
-          URL=$(grep -m1 '  - url:' dist/latest.yml | awk '{print $2}')
-          WANT=$(grep -m1 'sha512:' dist/latest.yml | awk '{print $2}')
-          echo "feed version $V names $URL"
-          # Check the feed the way a counter checks it: the public download URL, no token,
-          # no gh. gh release download failed here on a release that was already fine.
-          rm -rf /tmp/dl && mkdir -p /tmp/dl
-          ASSET="https://github.com/kamssofficial/chai-katha-counter/releases/download/v$V/$URL"
+          URL=$(awk '/- url:/{print $3; exit}' dist/latest.yml)
+          WANT=$(awk '/sha512:/{print $2; exit}' dist/latest.yml)
+          echo "built version $V names $URL"
+          # Check what a counter checks: the latest release's own latest.yml, then the file it
+          # names, both through the public download URLs with no token. The earlier version of
+          # this step looked for the url line with two leading spaces, found nothing, and failed
+          # a release that was already correct.
           ok=0
-          for i in 1 2 3 4 5 6; do
-            if curl -sfL -o "/tmp/dl/$URL" "$ASSET"; then ok=1; break; fi
-            echo "attempt $i could not fetch $ASSET yet, waiting"
+          for i in $(seq 1 12); do
+            if curl -sfL -o /tmp/feed.yml "https://github.com/kamssofficial/chai-katha-counter/releases/latest/download/latest.yml?cb=$RANDOM"; then
+              FV=$(grep '^version:' /tmp/feed.yml | awk '{print $2}')
+              FW=$(awk '/sha512:/{print $2; exit}' /tmp/feed.yml)
+              if [ "$FV" = "$V" ] && [ "$FW" = "$WANT" ]; then ok=1; break; fi
+              echo "attempt $i: the feed still serves version ${FV:-none}, not $V"
+            else
+              echo "attempt $i: the feed's latest.yml did not load yet"
+            fi
             sleep 10
           done
-          if [ "$ok" != "1" ]; then echo "::error title=FEEDMISSING::the release does not offer the file the feed names"; exit 1; fi
+          if [ "$ok" != "1" ]; then echo "::error title=FEEDSTALE::the feed does not serve $V with the hash this build produced"; exit 1; fi
+          rm -rf /tmp/dl && mkdir -p /tmp/dl
+          ASSET="https://github.com/kamssofficial/chai-katha-counter/releases/latest/download/$URL"
+          for i in $(seq 1 6); do
+            if curl -sfL -o "/tmp/dl/$URL" "$ASSET"; then break; fi
+            echo "attempt $i could not download $ASSET yet"; sleep 10
+          done
+          if [ ! -s "/tmp/dl/$URL" ]; then echo "::error title=FEEDMISSING::the feed names a file that does not download"; exit 1; fi
           GOT=$(openssl dgst -sha512 -binary "/tmp/dl/$URL" | base64 -w0)
           echo "want $WANT"
           echo "got  $GOT"
           if [ "$WANT" != "$GOT" ]; then echo "::error title=FEEDMISMATCH::the feed names a file that does not match its hash"; exit 1; fi
+          echo "feed verified: $V, $URL, sha512 matches"
           echo "feed verified: the named file exists and matches its sha512"
