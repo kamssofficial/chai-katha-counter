@@ -95,7 +95,7 @@ try {
     install_refuses_when_nothing_ready: !!(out.installNothingReady && out.installNothingReady.ok === false && String(out.installNothingReady.reason || '').length > 0),
     check_answers: !!(out.check && out.check.ok === true && String(out.check.current || '').length > 0 && typeof out.check.updateAvailable === 'boolean'),
     check_names_the_feed_version: !!(out.check && out.check.ok === true && String(out.check.version || '').length > 0),
-    check_refused_while_busy: !!(out.checkWhileBusy && out.checkWhileBusy.ok === false && /busy|bill|open|print|sync/i.test(String(out.checkWhileBusy.reason || ''))),
+    check_refused_while_busy: !!(out.busySeen && out.busySeen.ok === true && out.checkWhileBusy && out.checkWhileBusy.ok === false && /busy|bill|open|print|sync/i.test(String(out.checkWhileBusy.reason || ''))),
   };
   emit();
 } catch (e) {
