@@ -33,11 +33,21 @@ jobs:
         shell: pwsh
         run: |
           $setup = (Get-ChildItem dist-new -Filter '*.exe' | Select-Object -First 1).FullName
-          Start-Process -FilePath $setup -ArgumentList '/S' -Wait
+          if (-not $setup) { Write-Host '::error title=VIDEO::no installer in the artifact'; exit 1 }
+          Write-Host ("installing " + $setup + " (" + (Get-Item $setup).Length + " bytes)")
           $app = $null
-          for ($i = 0; $i -lt 45 -and -not $app; $i++) { Start-Sleep -Seconds 2; $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 }
-          if (-not $app) { Write-Host '::error title=VIDEO::no counter exe'; exit 1 }
+          for ($try = 1; $try -le 3 -and -not $app; $try++) {
+            $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru -ErrorAction SilentlyContinue
+            Write-Host ("attempt ${try}: installer exit " + $(if ($p) { $p.ExitCode } else { 'no process' }))
+            for ($i = 0; $i -lt 45 -and -not $app; $i++) {
+              Start-Sleep -Seconds 2
+              $app = Get-ChildItem "$env:LOCALAPPDATA\Programs","C:\Program Files","C:\Program Files (x86)" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            }
+            if (-not $app) { Start-Sleep -Seconds 5 }
+          }
+          if (-not $app) { Write-Host '::error title=VIDEO::no counter exe after three attempts'; exit 1 }
           "CK_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host ("counter " + $app.VersionInfo.ProductVersion + " at " + $app.FullName)
       - name: Try 1920x1080
         shell: pwsh
         run: |
