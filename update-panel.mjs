@@ -68,11 +68,10 @@ try {
   }, why);
   await setBusy('test bill open');
   await sleep(6000);
+  // Exercise the same preload IPC method used by the live page, not the CSP-blocked loopback URL.
   out.busySeen = await page.evaluate(async () => {
-    try {
-      const r = await fetch('http://127.0.0.1:41739/ck/pos-state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ busy: true, why: 'test bill open' }) });
-      return 'posted ' + r.status;
-    } catch (e) { return 'post failed: ' + String((e && e.message) || e); }
+    try { return await window.ckPosState(true, 'test bill open'); }
+    catch (e) { return { ok: false, reason: String((e && e.message) || e) }; }
   });
   out.checkWhileBusy = await page.evaluate(async () => {
     try { return await window.ckUpdateCheck(); } catch (e) { return { threw: String((e && e.message) || e) }; }
