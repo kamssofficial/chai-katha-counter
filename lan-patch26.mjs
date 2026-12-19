@@ -39,7 +39,7 @@ const siteFns = [
 "  try {",
 "    const v = String(JSON.parse(fs.readFileSync(path.join(dir, 'version.json'), 'utf8')).version || '');",
 "    const js = fs.readFileSync(path.join(dir, 'app.js'), 'utf8');",
-"    const m = js.match(/APP_VERSION\\s*=\\s*['\\"]?(\\d+)/);",
+"    const m = js.match(/APP_VERSION\\s*=\\s*['\"]?(\\d+)/);",
 "    if (!/^\\d+$/.test(v) || !m || m[1] !== v || !fs.existsSync(path.join(dir, 'index.html'))) return '';",
 "    return v;",
 "  } catch (e) { return ''; }",
