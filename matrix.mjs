@@ -25,6 +25,22 @@ process.on('uncaughtException', (e) => { emit(e); setTimeout(() => process.exit(
 process.on('unhandledRejection', (e) => { emit(e); setTimeout(() => process.exit(0), 200); });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// A page.evaluate has no timeout of its own: a page that awaits a print acknowledgement
+// that never comes would hang the whole run. Every evaluate goes through this.
+const ev = async (page, fn, arg, ms) => {
+  const limit = ms || 25000;
+  try {
+    return await Promise.race([
+      page.evaluate(fn, arg),
+      sleep(limit).then(() => ({ __timeout: limit })),
+    ]);
+  } catch (e) { return { __error: String((e && e.message) || e) }; }
+};
+
+// Hard stop: a run that cannot finish still reports what it has.
+const WATCHDOG = Number(process.env.CK_WATCHDOG_MS || 900000);
+setTimeout(() => { try { out.watchdog = 'stopped at ' + WATCHDOG + ' ms'; } catch (e) {} emit(new Error('watchdog')); process.exit(0); }, WATCHDOG);
 const size = (p) => { try { return fs.statSync(p).size; } catch (e) { return 0; } };
 const truncate = () => { try { fs.writeFileSync(PRINT_FILE, ''); } catch (e) {} try { fs.unlinkSync(DUMP); } catch (e) {} };
 const ps = (cmd) => { try { return String(execSync('powershell -NoProfile -Command "' + cmd.replace(/"/g, '\\"') + '"', { encoding: 'utf8', timeout: 40000 })).trim().slice(0, 300); } catch (e) { return 'ERR ' + String((e && e.message) || e).slice(0, 200); } };
@@ -68,7 +84,7 @@ const launch = async (name, extraEnv, blockNet) => {
   return { app, page, logs, where };
 };
 
-const seedShop = async (page) => page.evaluate(() => {
+const seedShop = async (page) => ev(page, () => {
   try {
     if (typeof S === 'undefined' || !S) return 'no state';
     S.settings = Object.assign({}, S.settings || {}, { shopCode: 'TEST', shopName: 'Chai Katha', shopAddress: 'Near KSRTC Bus Stand Nayaks Road Kasaragod', waiters: ['Test Waiter'] });
@@ -76,17 +92,17 @@ const seedShop = async (page) => page.evaluate(() => {
     S.orders = []; S.cart = {}; S.kotPrint = false;
     return 'ok';
   } catch (e) { return String((e && e.message) || e); }
-}).catch((e) => 'seed failed ' + String(e && e.message));
+}, null, 15000);
 
-const toast = (page) => page.evaluate(() => {
+const toast = (page) => ev(page, () => {
   const t = document.body ? document.body.innerText : '';
   const m = t.match(/[^\n]*(print|Print|printed|queued|saved|Saved)[^\n]*/g) || [];
   return m.slice(0, 4).join(' | ').slice(0, 240);
-}).catch(() => '');
+}, null, 12000);
 
 const billFlow = async (page, ref) => {
   const t0 = Date.now();
-  const r = await page.evaluate(async (rf) => {
+  const r = await ev(page, async (rf) => {
     try {
       openTable(rf);
       await new Promise((r2) => setTimeout(r2, 350));
@@ -94,23 +110,23 @@ const billFlow = async (page, ref) => {
       const resp = await saveBillAndPrint();
       return { resp: JSON.stringify(resp === undefined ? null : resp).slice(0, 300), orders: (S.orders || []).length, cart: Object.keys(S.cart || {}).length };
     } catch (e) { return { err: String((e && e.message) || e) }; }
-  }, ref).catch((e) => ({ err: 'evaluate failed ' + String(e && e.message) }));
+  }, ref, 30000);
   const ms = Date.now() - t0;
   await sleep(4000);
   const paper = readAll();
   const told = await toast(page);
-  const closed = await page.evaluate((rf) => {
+  const closed = await ev(page, (rf) => {
     try {
       const o = (S.orders || []).filter((x) => String(x.ref) === String(rf)).pop();
       return { order: o ? { id: o.id, status: o.status } : null, cart: Object.keys(S.cart || {}).length, view: S.view };
     } catch (e) { return { err: String((e && e.message) || e) }; }
-  }, ref).catch(() => ({}));
+  }, ref, 15000);
   return { ms, pageResp: r, told, closed, paper };
 };
 
 const kotFlow = async (page, ref) => {
   const t0 = Date.now();
-  const r = await page.evaluate(async (rf) => {
+  const r = await ev(page, async (rf) => {
     try {
       S.kotPrint = false;
       openTable(rf);
@@ -122,7 +138,7 @@ const kotFlow = async (page, ref) => {
       const resp = await printKOT(o.id);
       return { order: o.id, resp: JSON.stringify(resp === undefined ? null : resp).slice(0, 200) };
     } catch (e) { return { err: String((e && e.message) || e) }; }
-  }, ref).catch((e) => ({ err: 'evaluate failed ' + String(e && e.message) }));
+  }, ref, 30000);
   const ms = Date.now() - t0;
   await sleep(4000);
   return { ms, pageResp: r, told: await toast(page), paper: readAll() };
@@ -165,7 +181,7 @@ const main = async () => {
     const before = ps('(Get-PrintConfiguration -PrinterName CKTest).PaperSize');
     ps('Set-PrintConfiguration -PrinterName CKTest -PaperSize Letter -ErrorAction SilentlyContinue');
     const r = await billFlow(p.page, 'D3');
-    const dots = await p.page.evaluate(() => { try { return thermalPaper().dots; } catch (e) { return -1; } }).catch(() => -1);
+    const dots = await ev(p.page, () => { try { return thermalPaper().dots; } catch (e) { return -1; } }, null, 12000);
     ps('Set-PrintConfiguration -PrinterName CKTest -PaperSize ' + (before || 'Letter') + ' -ErrorAction SilentlyContinue');
     cell('wrong-paper-width', Object.assign({ note: 'printer paper set to Letter, thermalPaper dots ' + dots }, r));
     await p.app.close().catch(() => {});
@@ -245,7 +261,7 @@ const main = async () => {
   {
     const p = await launch('c9', {}, TARGET === 'P');
     await seedShop(p.page);
-    await p.page.evaluate(async () => { try { openTable('D9'); await new Promise((r) => setTimeout(r, 350)); chgQty('m1', 1); } catch (e) {} }).catch(() => {});
+    await ev(p.page, async () => { try { openTable('D9'); await new Promise((r) => setTimeout(r, 350)); chgQty('m1', 1); } catch (e) {} }, null, 20000);
     await sleep(6000);
     let diag = [];
     try {
@@ -262,7 +278,7 @@ const main = async () => {
     await seedShop(p.page);
     truncate();
     const t0 = Date.now();
-    const r = await p.page.evaluate(async () => {
+    const r = await ev(p.page, async () => {
       try {
         openTable('D10a'); await new Promise((r2) => setTimeout(r2, 350)); chgQty('m1', 1);
         const a = saveBillAndPrint();
@@ -271,7 +287,7 @@ const main = async () => {
         const both = await Promise.all([a, b]);
         return both.map((x) => JSON.stringify(x === undefined ? null : x).slice(0, 160));
       } catch (e) { return ['err ' + String((e && e.message) || e)]; }
-    }).catch((e) => ['evaluate failed ' + String(e && e.message)]);
+    }, null, 60000);
     const ms = Date.now() - t0;
     await sleep(5000);
     const paper = readAll();
@@ -317,7 +333,7 @@ const main = async () => {
     await seedShop(p.page);
     truncate();
     const t0 = Date.now();
-    const r = await p.page.evaluate(async () => {
+    const r = await ev(p.page, async () => {
       try {
         S.menu = Array.from({ length: 40 }, (_, i) => ({ id: 'm' + (i + 1), name: 'Item ' + (i + 1) + ' with a longer name', price: 10 + i }));
         openTable('D13');
@@ -325,7 +341,7 @@ const main = async () => {
         for (const it of S.menu) chgQty(it.id, 1);
         return JSON.stringify(await saveBillAndPrint()).slice(0, 200);
       } catch (e) { return 'err ' + String((e && e.message) || e); }
-    }).catch((e) => 'evaluate failed ' + String(e && e.message));
+    }, null, 60000);
     const ms = Date.now() - t0;
     await sleep(5000);
     const paper = readAll();
@@ -340,7 +356,7 @@ const main = async () => {
     await seedShop(p.page);
     truncate();
     const t0 = Date.now();
-    const r = await p.page.evaluate(async () => {
+    const r = await ev(p.page, async () => {
       try {
         openTable('D14'); await new Promise((r2) => setTimeout(r2, 350)); chgQty('m1', 1); chgQty('m1', 1);
         const bill = await saveBillAndPrint();
@@ -350,7 +366,7 @@ const main = async () => {
         const kot = o ? await printKOT(o.id) : 'no order';
         return [JSON.stringify(bill === undefined ? null : bill).slice(0, 140), JSON.stringify(kot === undefined ? null : kot).slice(0, 140)];
       } catch (e) { return ['err ' + String((e && e.message) || e)]; }
-    }).catch((e) => ['evaluate failed ' + String(e && e.message)]);
+    }, null, 60000);
     const ms = Date.now() - t0;
     await sleep(5000);
     const paper = readAll();
