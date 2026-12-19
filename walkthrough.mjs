@@ -62,17 +62,21 @@ const geom = async () => {
 const toScreen = (r) => ({ x: Math.round(G.x + r.x + r.w / 2), y: Math.round(G.y + r.y + r.h / 2) });
 
 // Find the element whose own text matches, preferring the smallest visible one.
-const rectOf = (re, sel, idx) => page.evaluate(([src, sel, idx]) => {
-  const rx = new RegExp(src, 'i');
-  const nodes = [...document.querySelectorAll(sel || 'button,a,[role=button],div,span,li')];
-  const hits = nodes.filter((n) => n.offsetParent && rx.test((n.innerText || '').trim()) && (n.innerText || '').trim().length < 60);
-  if (!hits.length) return null;
-  hits.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
-  const n = hits[Math.min(idx || 0, hits.length - 1)];
-  const r = n.getBoundingClientRect();
-  if (r.width < 4 || r.height < 4) return null;
-  return { x: r.x, y: r.y, w: r.width, h: r.height, text: (n.innerText || '').trim().slice(0, 40) };
-}, [re.source || re, sel, idx || 0]);
+const rectOf = async (re, sel, idx) => {
+  // A page that is busy must not stall the take: the lookup has its own clock.
+  const p = page.evaluate(([src, sel, idx]) => {
+    const rx = new RegExp(src, 'i');
+    const nodes = [...document.querySelectorAll(sel || 'button,a,[role=button],div,span,li')];
+    const hits = nodes.filter((n) => n.offsetParent && rx.test((n.innerText || '').trim()) && (n.innerText || '').trim().length < 60);
+    if (!hits.length) return null;
+    hits.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+    const n = hits[Math.min(idx || 0, hits.length - 1)];
+    const r = n.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return null;
+    return { x: r.x, y: r.y, w: r.width, h: r.height, text: (n.innerText || '').trim().slice(0, 40) };
+  }, [re.source || re, sel, idx || 0]);
+  try { return await Promise.race([p, sleep(9000).then(() => null)]); } catch (e) { return null; }
+};
 
 const step = async (name, fn) => {
   const t0 = Date.now();
