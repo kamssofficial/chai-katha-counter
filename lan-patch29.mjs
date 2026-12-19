@@ -101,7 +101,7 @@ must(docBlock.test(bridge), 'the pagebridge document-print function is not where
 bridge = bridge.replace(docBlock, '\n');
 
 
-const pollOld = "fetch('/ck/pos-state', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ busy: !!why, why: why }) }).catch(function(){});";
+const pollOld = "fetch((window.__ckShellBase || '') + '/ck/pos-state', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ busy: !!why, why: why }) }).catch(function(){});";
 must(bridge.includes(pollOld), 'the busy poller is not where it was');
 bridge = bridge.replace(pollOld, [
   "if (typeof window.ckPosState === 'function') { try { window.ckPosState(!!why, why); } catch (e) {} }",
