@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<!-- Chai Katha waiter app, build 631 "nogate": device approval gate removed. Built from the live v630 file (chai-katha.surge.sh). -->
+<html lang="en" class="ckboot-bg">
+<head>
+<meta charset="utf-8">
+<link rel="preload" as="style" href="app.css?v=882">
+<link rel="stylesheet" href="app.css?v=882">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://cdn.jsdelivr.net https://fonts.googleapis.com https://fonts.gstatic.com http://*.local:41740 http://localhost:41740; frame-src https://*.pages.dev; worker-src 'self' blob:; media-src 'self' data:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="theme-color" content="#0e3b1c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Chai Katha Waiter</title>
+<link rel="stylesheet" href="fonts.css?v=790">
+<link rel="manifest" href="manifest.webmanifest?v=741">
+<link rel="icon" type="image/png" href="chai-logo-145.png?v=741">
+<link rel="apple-touch-icon" href="chai-logo-145.png?v=741">
+<script id="ck-counter-home-gate">
+/* 665: the desktop layout is a width decision, not an app decision. 1024px and up gets the
+   counter UI in any browser; below that the phone layout stays exactly as it was. */
+(function(){
+  var mq=window.matchMedia('(min-width:1024px)');
+  function gate(){document.documentElement.classList.toggle('ck-desk',mq.matches);}
+  gate();
+  try{mq.addEventListener('change',function(){gate();try{if(typeof render==='function')render();}catch(e){}});}
+  catch(e){try{mq.addListener(function(){gate();});}catch(e2){}}
+})();
+</script>
+
+
+
+</head>
+<body>
+<div id="app" class="homeview">
+  <header id="hdr" class="has-print"><button class="hbtn" onclick="menuSheet()"><span class="ham">☰<span class="dot" id="syncDot"></span></span></button><img class="hlogo" src="chai-mark-256.png?v=741" alt="Chai Katha"><span class="hbrand">Chai Katha</span><div class="ht">All Tables</div><span class="syncpill ok" id="syncPill" role="button" tabindex="0" aria-label="Sync status">Online</span></header>
+  <main id="main"><div id="ckBootHome"><div class="ckboot-p">
+    <div class="ptabs"><button class="on">Indoor</button><button>Outdoor</button></div>
+    <div class="grid tables"><button data-ck-hold="table" data-ck-ref="D1" class="tcard" onclick="openTable('D1')"><span class="tn"></span><span class="st"><span class="billamt">D1</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D2" class="tcard" onclick="openTable('D2')"><span class="tn"></span><span class="st"><span class="billamt">D2</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D3" class="tcard" onclick="openTable('D3')"><span class="tn"></span><span class="st"><span class="billamt">D3</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D4" class="tcard" onclick="openTable('D4')"><span class="tn"></span><span class="st"><span class="billamt">D4</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D5" class="tcard" onclick="openTable('D5')"><span class="tn"></span><span class="st"><span class="billamt">D5</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D6" class="tcard" onclick="openTable('D6')"><span class="tn"></span><span class="st"><span class="billamt">D6</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D7" class="tcard" onclick="openTable('D7')"><span class="tn"></span><span class="st"><span class="billamt">D7</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D8" class="tcard" onclick="openTable('D8')"><span class="tn"></span><span class="st"><span class="billamt">D8</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D9" class="tcard" onclick="openTable('D9')"><span class="tn"></span><span class="st"><span class="billamt">D9</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D10" class="tcard" onclick="openTable('D10')"><span class="tn"></span><span class="st"><span class="billamt">D10</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D11" class="tcard" onclick="openTable('D11')"><span class="tn"></span><span class="st"><span class="billamt">D11</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D12" class="tcard" onclick="openTable('D12')"><span class="tn"></span><span class="st"><span class="billamt">D12</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D13" class="tcard" onclick="openTable('D13')"><span class="tn"></span><span class="st"><span class="billamt">D13</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D14" class="tcard" onclick="openTable('D14')"><span class="tn"></span><span class="st"><span class="billamt">D14</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D15" class="tcard" onclick="openTable('D15')"><span class="tn"></span><span class="st"><span class="billamt">D15</span><span class="billdate"></span></span></button></div></div>
+    <div class="ckboot-d"><div class="seclabel" style="margin-top:0">Indoor</div>
+    <div class="grid tables"><button data-ck-hold="table" data-ck-ref="D1" class="tcard" onclick="openTable('D1')"><span class="tn"></span><span class="st"><span class="billamt">D1</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D2" class="tcard" onclick="openTable('D2')"><span class="tn"></span><span class="st"><span class="billamt">D2</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D3" class="tcard" onclick="openTable('D3')"><span class="tn"></span><span class="st"><span class="billamt">D3</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D4" class="tcard" onclick="openTable('D4')"><span class="tn"></span><span class="st"><span class="billamt">D4</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D5" class="tcard" onclick="openTable('D5')"><span class="tn"></span><span class="st"><span class="billamt">D5</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D6" class="tcard" onclick="openTable('D6')"><span class="tn"></span><span class="st"><span class="billamt">D6</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D7" class="tcard" onclick="openTable('D7')"><span class="tn"></span><span class="st"><span class="billamt">D7</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D8" class="tcard" onclick="openTable('D8')"><span class="tn"></span><span class="st"><span class="billamt">D8</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D9" class="tcard" onclick="openTable('D9')"><span class="tn"></span><span class="st"><span class="billamt">D9</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D10" class="tcard" onclick="openTable('D10')"><span class="tn"></span><span class="st"><span class="billamt">D10</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D11" class="tcard" onclick="openTable('D11')"><span class="tn"></span><span class="st"><span class="billamt">D11</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D12" class="tcard" onclick="openTable('D12')"><span class="tn"></span><span class="st"><span class="billamt">D12</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D13" class="tcard" onclick="openTable('D13')"><span class="tn"></span><span class="st"><span class="billamt">D13</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D14" class="tcard" onclick="openTable('D14')"><span class="tn"></span><span class="st"><span class="billamt">D14</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D15" class="tcard" onclick="openTable('D15')"><span class="tn"></span><span class="st"><span class="billamt">D15</span><span class="billdate"></span></span></button></div>
+    <div class="seclabel">Outdoor</div>
+    <div class="grid tables"><button data-ck-hold="table" data-ck-ref="D16" class="tcard" onclick="openTable('D16')"><span class="tn"></span><span class="st"><span class="billamt">D16</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D17" class="tcard" onclick="openTable('D17')"><span class="tn"></span><span class="st"><span class="billamt">D17</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D18" class="tcard" onclick="openTable('D18')"><span class="tn"></span><span class="st"><span class="billamt">D18</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D19" class="tcard" onclick="openTable('D19')"><span class="tn"></span><span class="st"><span class="billamt">D19</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D20" class="tcard" onclick="openTable('D20')"><span class="tn"></span><span class="st"><span class="billamt">D20</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D21" class="tcard" onclick="openTable('D21')"><span class="tn"></span><span class="st"><span class="billamt">D21</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D22" class="tcard" onclick="openTable('D22')"><span class="tn"></span><span class="st"><span class="billamt">D22</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D23" class="tcard" onclick="openTable('D23')"><span class="tn"></span><span class="st"><span class="billamt">D23</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D24" class="tcard" onclick="openTable('D24')"><span class="tn"></span><span class="st"><span class="billamt">D24</span><span class="billdate"></span></span></button><button data-ck-hold="table" data-ck-ref="D25" class="tcard" onclick="openTable('D25')"><span class="tn"></span><span class="st"><span class="billamt">D25</span><span class="billdate"></span></span></button></div></div>
+  </div></main>
+  <main id="main2"></main>
+  <button class="fab" id="fab" style="display:flex">+</button>
+</div>
+<script>
+/* v418: the first frame is the finished tables screen. Paint the last rendered home screen, then let boot replace it. */
+(function(){try{
+  var raw=localStorage.getItem("ck_boot_home_v1");if(!raw)return;
+  var o=JSON.parse(raw);if(!o||typeof o.main!=="string"||!o.main)return;
+  if(!!o.w!==(window.innerWidth>=1024))return;
+  var h=document.getElementById("hdr"),m=document.getElementById("main");
+  if(o.hdr&&h)h.innerHTML=o.hdr;
+  if(m)m.innerHTML=o.main;
+  var f=document.getElementById("fab");if(o.fab&&f){f.style.display="flex";f.innerHTML="+";}
+}catch(e){}})();
+document.addEventListener("click",function(e){try{if(window.__ckReady)return;var m=document.getElementById("main");if(m&&e.target&&m.contains(e.target)){e.preventDefault();e.stopPropagation();}}catch(_){}},true);
+</script>
+<div id="ckVer" aria-hidden="true"></div>
+<div id="sheetRoot"></div>
+<div id="nativeTitlebar" aria-hidden="true">Chai Katha</div>
+
+<div id="dialogRoot"></div>
+<div id="printArea"></div>
+<script>
+/* v288: the 222 KB sync library no longer blocks the first screen */
+(function(){
+  var s=document.createElement('script');
+  s.src='./supabase.min.js';
+  s.integrity='sha384-7i/4BYWz4Mn+lJfg2HWfEPfZQ7tmFKF3CTSKlXBpxWjNlLjcg+T6smpHG4gLmU1u';
+  s.crossOrigin='anonymous'; s.referrerPolicy='no-referrer';
+  s.onload=function(){try{if(typeof syncInitIfNeeded==='function')syncInitIfNeeded();}catch(e){}};
+  document.head.appendChild(s);
+})();
+</script>
+<script defer src="qr.js?v=741"></script>
+<script defer src="app.js?v=882"></script>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<svg width="0" height="0" style="position:absolute;left:-9999px" aria-hidden="true" focusable="false"><filter id="ckbendtest" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="10"/></filter><filter id="ckbend" x="-20%" y="-20%" width="140%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="0.012" numOctaves="1" seed="7" result="t"/><feDisplacementMap in="SourceGraphic" in2="t" scale="30" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</body>
+</html>
