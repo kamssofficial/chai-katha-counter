@@ -17,10 +17,17 @@ const emit = (e) => {
   try { fs.writeFileSync('walkthrough.json', JSON.stringify(out)); } catch (_) {}
   try { console.log('::error title=VIDEO::' + JSON.stringify(out).slice(0, 12000).replace(/\n/g, ' ')); } catch (_) {}
 };
+process.on('uncaughtException', (e) => { try { console.log('FATAL ' + ((e && e.stack) || e)); } catch (_) {} emit(e); process.exit(0); });
+process.on('unhandledRejection', (e) => { try { console.log('FATAL ' + ((e && e.stack) || e)); } catch (_) {} emit(e); process.exit(0); });
+try { fs.writeFileSync('walkthrough.json', JSON.stringify({ started: true, at: new Date().toISOString() })); } catch (_) {}
 setTimeout(() => { emit(new Error('watchdog')); process.exit(0); }, Number(process.env.CK_WATCHDOG_MS || 900000));
 
 // ---- the input helper: one JSON command per line, one "ok" per line back
-const input = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.resolve('input.ps1')], { stdio: ['pipe', 'pipe', 'inherit'] });
+const helperPath = path.resolve('input.ps1');
+const input = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', helperPath], { stdio: ['pipe', 'pipe', 'inherit'] });
+input.on('error', (e) => { out.helperSpawnError = String((e && e.message) || e); });
+input.on('exit', (c) => { out.helperExit = c; });
+input.stdin.on('error', (e) => { out.stdinError = String((e && e.message) || e); });
 const waiters = {};
 let buf = '';
 input.stdout.on('data', (d) => {
