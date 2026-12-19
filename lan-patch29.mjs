@@ -25,7 +25,7 @@ must(!main.includes("ipcMain.handle('ck:print-doc'"), 'unexpected receipt IPC ha
 
 // The source already owns the ck:pos-state-ipc listener and preload sends to it.
 // Keep that single listener; upgrade only its existing setter with a continuous-busy timestamp.
-const posIpcCount = (main.match(/ipcMain\\.(?:on|handle)\\('ck:pos-state-ipc'/g) || []).length;
+const posIpcCount = (main.match(/ipcMain\.(?:on|handle)\('ck:pos-state-ipc'/g) || []).length;
 must(posIpcCount === 1, 'expected the existing single ck:pos-state-ipc handler, found ' + posIpcCount);
 const oldBusySetter = "globalThis.__ckSetPosBusy = (busy, why) => { ckPosBusy = { busy: !!busy, why: String(why || ''), at: Date.now(), reported: true }; };";
 const newBusySetter = [
@@ -107,7 +107,7 @@ if (!bridge.includes('window.ckPosState(!!why, why)')) {
     bridge = bridge.replace(pollOld, "if (typeof window.ckPosState === 'function') { try { window.ckPosState(!!why, why); } catch (e) {} }");
   } else {
     must(bridge.includes("fetch('/ck/pos-state'") || bridge.includes("fetch((window.__ckShellBase || '') + '/ck/pos-state'"), 'the busy poller is missing');
-    bridge = bridge.replace(/fetch\\((?:\\(window\\.__ckShellBase \\|\\| ''\\) \\+ )?'\\/ck\\/pos-state'[^;]*\\);?/, "if (typeof window.ckPosState === 'function') { try { window.ckPosState(!!why, why); } catch (e) {} }");
+    bridge = bridge.replace(/fetch\((?:\(window\.__ckShellBase \|\| ''\) \+ )?'\/ck\/pos-state'[^;]*\);?/, "if (typeof window.ckPosState === 'function') { try { window.ckPosState(!!why, why); } catch (e) {} }");
   }
 }
 
@@ -117,7 +117,7 @@ bridge = bridge.replace("return 'view';", "return 'bill';");
 bridge = bridge.replace("return 'cart';", "return 'bill';");
 
 // ---- 4. fail the patch if either invariant was not applied --------------------
-must((main.match(/ipcMain\\.(?:on|handle)\\('ck:pos-state-ipc'/g) || []).length === 1, 'the built main.js must retain exactly one ck:pos-state-ipc handler');
+must((main.match(/ipcMain\.(?:on|handle)\('ck:pos-state-ipc'/g) || []).length === 1, 'the built main.js must retain exactly one ck:pos-state-ipc handler');
 must(main.includes('busyFor >= 60 * 60 * 1000'), 'the one-hour update-check cap did not apply');
 must(main.includes('/(bill|print|sync)/i.test(String(b.why || \'\'))'), 'the updater does not filter non-blocking UI states');
 must(pre.includes('window.ckPosState'), 'the preload did not expose the busy IPC channel');
