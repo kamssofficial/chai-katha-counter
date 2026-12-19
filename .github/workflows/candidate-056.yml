@@ -173,17 +173,23 @@ jobs:
           Get-ChildItem dist | Select-Object Name,Length | Format-Table | Out-String | Write-Host
           $setup = (Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1).FullName
           if (-not $setup) { throw 'no installer in the artifact' }
+          # The installer can return before the files are on disk, and a 10s look has already failed
+          # twice today on a loaded runner. Wait for the exe, up to 90s, over three attempts.
           $app = $null
-          foreach ($try in 1..2) {
-            try { Start-Process -FilePath $setup -ArgumentList '/S','/D=C:\CK' -Wait -ErrorAction Stop } catch { Write-Host "install attempt $try threw: $($_.Exception.Message)" }
-            Start-Sleep -Seconds 5
-            $app = (Get-ChildItem 'C:\CK' -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1).FullName
-            if ($app) { break }
-            Write-Host "no exe after attempt $try, retrying"
+          $tried = @()
+          for ($try = 1; $try -le 3 -and -not $app; $try++) {
+            try { $p = Start-Process -FilePath $setup -ArgumentList '/S','/D=C:\CK' -Wait -PassThru -ErrorAction Stop; $tried += "try $try exit $($p.ExitCode)" }
+            catch { $tried += "try $try threw: $($_.Exception.Message)" }
+            for ($i = 0; $i -lt 45; $i++) {
+              Start-Sleep -Seconds 2
+              $app = (Get-ChildItem 'C:\CK' -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1).FullName
+              if ($app) { break }
+            }
+            if (-not $app) { Start-Sleep -Seconds 5 }
           }
-          if (-not $app) { throw 'no counter exe found after install' }
+          if (-not $app) { Write-Host ('::error title=INSTALL::no counter exe in C:\CK :: ' + ($tried -join ' | ')); exit 1 }
           "CK_EXE=$app" | Out-File -FilePath $env:GITHUB_ENV -Append
-          Write-Host "exe: $app"
+          Write-Host "exe: $app ($($tried -join ', '))"
       - name: Add a test printer on a file port
         shell: pwsh
         run: |
