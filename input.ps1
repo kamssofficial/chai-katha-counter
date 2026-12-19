@@ -34,6 +34,7 @@ while ($true) {
   if ($line.Trim() -eq '') { continue }
   try {
     $c = $line | ConvertFrom-Json
+    $id = if ($null -ne $c.id) { [string]$c.id } else { '' }
     switch ($c.op) {
       'move'  { Move-Hand ([int]$c.x) ([int]$c.y) ([int]($c.ms)) }
       'click' {
@@ -45,11 +46,11 @@ while ($true) {
       'type'  { [System.Windows.Forms.SendKeys]::SendWait($c.text) }
       'key'   { [System.Windows.Forms.SendKeys]::SendWait($c.keys) }
       'sleep' { Start-Sleep -Milliseconds ([int]$c.ms) }
-      'quit'  { Write-Output 'ok'; exit 0 }
-      default { Write-Output ('unknown ' + $c.op) ; continue }
+      'quit'  { Write-Output ('ok ' + $id); exit 0 }
+      default { Write-Output ('unknown ' + $id + ' ' + $c.op); continue }
     }
-    Write-Output 'ok'
+    Write-Output ('ok ' + $id)
   } catch {
-    Write-Output ('err ' + $_.Exception.Message)
+    Write-Output ('err ' + $id + ' ' + $_.Exception.Message)
   }
 }
