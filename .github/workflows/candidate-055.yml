@@ -216,7 +216,7 @@ jobs:
           $want = @('bridge_installed','bill_printed_raw','kot_printed_raw','counter_bill_raw','lan_bill_raw',
                     'bill_slip_is_the_bytes_sent','kot_slip_is_the_bytes_sent','bill_slip_has_receipt',
                     'kot_slip_has_order','bill_slip_has_date','bill_date_is_today','bill_line_amounts_are_real',
-                    'warm_raw_under_400ms','no_empty_slip','fallback_prints_a_bill')
+                    'every_warm_slip_raw','lan_print_under_400ms','lan_end_to_end_under_600ms','page_prints_under_1500ms','no_empty_slip','fallback_prints_a_bill')
           $bad = @()
           foreach ($k in $want) {
             if (-not $r.pass.PSObject.Properties[$k] -or -not $r.pass.$k) { $bad += $k }
