@@ -1,7 +1,8 @@
-name: Cache 882 and offline cold start
-# Answers two questions from the shop's own machine: does the next launch take build 882 into
-# chaiapp-v882-1 with the whole shell, and does a cold start with the network cut then open
-# styled and tappable. Runs only when asked.
+name: Shell cache and offline cold start
+# Answers two questions from the shop's own machine: does the next launch take the live build into
+# its chaiapp-v<version> cache with the whole shell the page asks for, and does a cold start with
+# the network cut then open styled and tappable. The version is read from the live version.json,
+# so a deploy does not break the check. Runs only when asked.
 on:
   workflow_dispatch:
 permissions:
@@ -42,10 +43,11 @@ jobs:
           $r = Get-Content cache882-report.json -Raw | ConvertFrom-Json
           if ($r.fatal) { throw ("the test did not finish: " + $r.fatal) }
           if (-not $r.pass) { throw 'the test wrote no verdict' }
-          $want = @('cache_is_882','shell_list_complete','offline_tiles','offline_styled','offline_fonts','offline_app_state','offline_tappable')
+          $want = @('cache_is_current','shell_list_complete','offline_tiles','offline_styled','offline_fonts','offline_app_state','offline_tappable')
           $bad = @()
           foreach ($k in $want) { if (-not $r.pass.PSObject.Properties[$k] -or -not $r.pass.$k) { $bad += $k } }
           Write-Host ("summary: " + ($r.summary | ConvertTo-Json -Compress -Depth 6))
+          Write-Host ("live version: " + $r.liveVersion)
           if ($bad.Count -gt 0) { throw ("cache/offline gate failed: " + ($bad -join ', ')) }
           Write-Host 'cache and offline start proven'
       - name: Keep the offline screenshot and the report
