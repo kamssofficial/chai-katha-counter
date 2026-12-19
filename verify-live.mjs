@@ -252,6 +252,12 @@ try {
   const two = await launch({ CK_RAW_HELPER: 'off' });
   const off = await billFromThePage(two.page);
   const offDocLines = docLinesFor(off.flow.order);
+  // What the shell wrote during the helper-off pass, kept so a missing document line explains
+  // itself in the report instead of being guessed at.
+  try {
+    const p = diagPath();
+    out.helperOffDiag = p ? fs.readFileSync(p, 'utf8').split(/\r?\n/).filter(function (l) { return /print|doc|slip|raw/i.test(l); }).slice(-25).map(function (l) { return l.slice(0, 220); }) : ['no diag file'];
+  } catch (e) { out.helperOffDiag = ['diag unreadable: ' + String((e && e.message) || e)]; }
   out.helperOffBill = { origin: off.flow.origin, seeded: off.flow.seeded, cart: off.flow.cart, err: off.flow.err, resp: off.flow.resp, slip: off.dump.size, paper: off.port.size, pdf: off.port.pdf, asked: (off.flow.seen && off.flow.seen.prints) || [], docs: (off.flow.seen && off.flow.seen.docs) || [], docLines: offDocLines };
   try { await Promise.race([two.app.close(), sleep(10000)]); } catch (e) {}
 

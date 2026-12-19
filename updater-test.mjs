@@ -378,7 +378,15 @@ const closeApp = async (pid) => {
       try {
         const tiles = Array.from(document.querySelectorAll('[onclick*="openTable"], .tile, .table-tile'));
         const first = tiles[0];
-        if (!first) return { ok: false, why: 'no table tile' };
+        if (!first) {
+          /* Say what the page actually showed instead of failing blind: this step passed on the
+             same build in an earlier run, so the difference is the page state when it is read. */
+          const txt = ((document.body && document.body.innerText) || '').slice(0, 400);
+          return { ok: false, why: 'no table tile', url: location.href, ready: document.readyState,
+            title: document.title, tiles: tiles.length, nodes: document.querySelectorAll('*').length,
+            view: (typeof S !== 'undefined' && S && S.view) || '',
+            nameGate: !!document.querySelector('.ck-name-gate, #ckNameGate'), head: txt };
+        }
         first.click();
         await new Promise((r) => setTimeout(r, 1500));
         const view = (typeof S !== 'undefined' && S && S.view) || '';
