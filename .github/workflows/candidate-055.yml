@@ -58,7 +58,7 @@ jobs:
         run: node fetch-site.js
       - name: Apply the shell changes
         env:
-          CK_VERSION: '0.1.52'
+          CK_VERSION: '0.1.53'
         run: node lan-patch24.mjs
       - name: Install
         run: npm install --no-audit --no-fund
@@ -209,8 +209,18 @@ jobs:
         shell: pwsh
         run: |
           $r = Get-Content lan-report.json -Raw | ConvertFrom-Json
+          # A test that dies still writes a report, and an empty $r.pass used to walk zero
+          # properties and pass the gate. That is how an unfinished run published 0.1.52.
+          if ($r.fatal) { throw ("the print test did not finish: " + $r.fatal) }
+          if (-not $r.pass) { throw 'the print test wrote no verdict' }
+          $want = @('bridge_installed','bill_printed_raw','kot_printed_raw','counter_bill_raw','lan_bill_raw',
+                    'bill_slip_is_the_bytes_sent','kot_slip_is_the_bytes_sent','bill_slip_has_receipt',
+                    'kot_slip_has_order','bill_slip_has_date','bill_date_is_today','bill_line_amounts_are_real',
+                    'warm_raw_under_400ms','no_empty_slip','fallback_prints_a_bill')
           $bad = @()
-          foreach ($p in $r.pass.PSObject.Properties) { if (-not $p.Value) { $bad += $p.Name } }
+          foreach ($k in $want) {
+            if (-not $r.pass.PSObject.Properties[$k] -or -not $r.pass.$k) { $bad += $k }
+          }
           Write-Host ("summary: " + ($r.summary | ConvertTo-Json -Compress))
           if ($bad.Count -gt 0) { throw ("print gate failed: " + ($bad -join ', ')) }
           Write-Host 'print gate passed'
