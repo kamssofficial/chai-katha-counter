@@ -90,7 +90,7 @@ main = main.replace(oldFail, "wc.on('did-fail-load', (e, code, desc, url) => ckD
 const safeStart = '    const SAFE_JS = `(async()=>{try{';
 const safeAt = main.indexOf(safeStart);
 must(safeAt >= 0, 'SAFE_JS updater anchor missing');
-const safeEnd = main.indexOf('`;\n    let lastIdleReload', safeAt);
+const safeEnd = main.indexOf('`;\n    // old idle watcher continues below; replace through its final test-hook assignment', safeAt);
 must(safeEnd > safeAt, 'SAFE_JS updater end missing');
 const updater = `    const SAFE_JS = ` + "`" + `(async()=>{try{
       if(S.view!=='home'||S.editOrderId||S.pendingPick||S.printedEdit)return 'busy-view';
