@@ -366,6 +366,18 @@ jobs:
         run: |
           $out = (& node verify-live.mjs 2>&1 | Out-String)
           Write-Host $out
+      - name: The shell's own log
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($p in @("$env:APPDATA\chai-katha-counter\ck-diagnostic.log", "$env:APPDATA\Chai Katha Counter\ck-diagnostic.log")) {
+            if (Test-Path $p) {
+              $t = (Get-Content $p -Tail 40 | Out-String)
+              Write-Host "--- $p ---"
+              Write-Host $t
+              Write-Host ('::error title=SHELLLOG::' + ($t -replace "`r?`n", ' | '))
+            }
+          }
       - name: Gate the release on the live page and the board
         shell: pwsh
         run: |
