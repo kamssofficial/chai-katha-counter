@@ -15,7 +15,8 @@ on:
       - 'lan-test16.mjs'
       - 'offline-print5.mjs'
       - 'updater-test.mjs'
-      - '.github/workflows/candidate-055.yml'
+      - 'update-panel.mjs'
+      - '.github/workflows/candidate-056.yml'
 permissions:
   contents: write
 jobs:
