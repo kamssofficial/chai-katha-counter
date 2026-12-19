@@ -71,6 +71,7 @@ jobs:
           node lan-patch26.mjs
           node lan-patch27.mjs
           node lan-patch28.mjs
+          node lan-patch29.mjs
       - name: Install
         run: npm install --no-audit --no-fund
       - name: Build the newer build, do not publish
@@ -385,7 +386,7 @@ jobs:
           if (-not $r) { throw 'the live page test wrote no report' }
           if ($r.fatal) { throw ("the live page test did not finish: " + $r.fatal) }
           if (-not $r.pass) { throw 'the live page test wrote no verdict' }
-          $want = @('pageIsTheLiveSite','pageServedByTheSite','ordersOnTheBoard','signedIn','updateBridge','printBridge','shellServerUp')
+          $want = @('pageIsTheLiveSite','pageServedByTheSite','ordersOnTheBoard','signedIn','updateBridge','printBridge','busyReportArrives')
           $bad = @()
           foreach ($k in $want) { if (-not $r.pass.checks.PSObject.Properties[$k] -or -not $r.pass.checks.$k) { $bad += $k } }
           Write-Host ("page: " + ($r.page | ConvertTo-Json -Compress -Depth 5))
