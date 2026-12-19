@@ -156,11 +156,28 @@ try {
   });
 
   await lanCase(page, 'bill-cold', 'bill', 'raw-1');
-  await page.evaluate(() => { try { S.orders.push(Object.assign({}, S.orders[S.orders.length - 1], { id: 'raw-2', updatedAt: NOW })); } catch (e) {} });
+  // A warm bill is a second copy of the order with a fresh time. NOW lives in this Node
+  // process, not in the page, so the time has to be made inside page.evaluate: passing it in
+  // from here threw a ReferenceError that the try/catch swallowed, which left no order to
+  // print and made the warm and KOT cases come back empty.
+  const cloneOrder = async (newId) => {
+    const r = await page.evaluate((id) => {
+      try {
+        const last = S.orders[S.orders.length - 1];
+        const now = Date.now();
+        S.orders.push(Object.assign({}, last, { id, createdAt: now, updatedAt: now, savedAt: now }));
+        return true;
+      } catch (e) { return String((e && e.message) || e); }
+    }, newId);
+    if (r !== true) throw new Error('could not clone the order as ' + newId + ': ' + r);
+    return r;
+  };
+
+  await cloneOrder('raw-2');
   await lanCase(page, 'bill-warm-1', 'bill', 'raw-2');
-  await page.evaluate(() => { try { S.orders.push(Object.assign({}, S.orders[S.orders.length - 1], { id: 'raw-3', updatedAt: NOW })); } catch (e) {} });
+  await cloneOrder('raw-3');
   await lanCase(page, 'bill-warm-2', 'bill', 'raw-3');
-  await page.evaluate(() => { try { S.orders.push(Object.assign({}, S.orders[S.orders.length - 1], { id: 'raw-4', updatedAt: NOW })); } catch (e) {} });
+  await cloneOrder('raw-4');
   await lanCase(page, 'kot-cold', 'kot', 'raw-4');
 
   // the counter's own Print bill: page -> shell, no HTTP
