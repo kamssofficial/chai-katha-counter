@@ -9,6 +9,7 @@
 // Fail: nothing at all, or a PDF/document of hundreds of kilobytes.
 import { _electron as electron } from 'playwright';
 import fs from 'fs';
+import { execSync } from 'child_process';
 import path from 'path';
 
 const EXE = process.env.CK_EXE;
@@ -62,6 +63,14 @@ const readPaper = (label) => {
   return doc;
 };
 
+// What the spooler was actually handed, even when the driver swallows the job.
+const jobs = () => {
+  try {
+    const r = execSync('powershell -NoProfile -Command "Get-PrintJob -PrinterName CKTest | Select-Object Id,Size,DocumentName,JobStatus | ConvertTo-Json -Compress"', { encoding: 'utf8', timeout: 25000 }).trim();
+    return r || 'none';
+  } catch (e) { return 'ERR ' + String((e && e.message) || e).slice(0, 160); }
+};
+
 const waitForPrint = async (ms) => {
   const t0 = Date.now();
   while (Date.now() - t0 < ms) {
@@ -81,6 +90,11 @@ try {
     timeout: 150000,
   });
   const page = await app.firstWindow({ timeout: 150000 });
+  const logs = [];
+  page.on('console', (m) => { try { logs.push('page:' + m.type() + ':' + m.text().slice(0, 300)); } catch (_) {} });
+  page.on('pageerror', (e) => { try { logs.push('pageerror:' + String(e).slice(0, 300)); } catch (_) {} });
+  try { app.process().stdout.on('data', (d) => logs.push('shell:' + String(d).slice(0, 300))); } catch (_) {}
+  try { app.process().stderr.on('data', (d) => logs.push('shellerr:' + String(d).slice(0, 300))); } catch (_) {}
   page.setDefaultTimeout(25000);
   await page.waitForLoadState('domcontentloaded');
   await sleep(16000);
@@ -118,7 +132,7 @@ try {
     return saveBillAndPrint();
   }).catch((e) => { out.cases.push({ label: 'bill', error: String((e && e.message) || e) }); });
   await waitForPrint(20000);
-  out.cases.push(readPaper('bill'));
+  { const c = readPaper('bill'); c.jobs = jobs(); out.cases.push(c); }
 
   // 2. a KOT on a second table
   truncate();
@@ -133,8 +147,16 @@ try {
     return printKOT(o.id);
   }).catch((e) => { out.cases.push({ label: 'kot', error: String((e && e.message) || e) }); });
   await waitForPrint(20000);
-  out.cases.push(readPaper('kot'));
+  { const c = readPaper('kot'); c.jobs = jobs(); out.cases.push(c); }
 
+  // 3. the shell's own raw gate on its own, with none of the page's print flow
+  truncate();
+  await page.evaluate(() => { try { window.print(); } catch (e) { return String(e); } return 'called'; })
+    .then((r) => out.windowPrintCall = r).catch((e) => { out.windowPrintCall = 'error ' + String((e && e.message) || e); });
+  await waitForPrint(20000);
+  { const c = readPaper('windowprint'); c.jobs = jobs(); out.cases.push(c); }
+
+  out.logs = logs.slice(-140);
   await app.close().catch(() => {});
 
   const verdict = (c) => !!(c && c.rawBytes > 100 && c.rawBytes < 4000 && c.escpos);
