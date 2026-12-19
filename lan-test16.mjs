@@ -184,6 +184,9 @@ try {
   const page = one.page;
   out.origin = await page.evaluate(() => location.origin);
   out.bridge = await page.evaluate(() => ({ ckPrintDoc: typeof window.ckPrintDoc, stats: typeof window.__ckDocStats }));
+  // The packaged page is served by the shell, so it is the page that still offers the
+  // document bridge. That is a packaged-page fact and is checked as one.
+  out.docBridge = await page.evaluate(() => typeof window.ckPrintDoc === 'function');
   out.ping = await waitLan(page);
   out.seeded = await seedShop(page);
   out.paperWidth = await page.evaluate(() => { try { return thermalPaper().dots; } catch (e) { return -1; } });
@@ -267,7 +270,9 @@ try {
       const last = os[os.length - 1] || {};
       id = String(last.id || ''); status = String(last.status || '');
     } catch (e) {}
-    return { resp: JSON.stringify(r === undefined ? null : r).slice(0, 200), thrown: thrown.slice(0, 160), status, id };
+    let busy = '';
+    try { busy = (typeof window.__ckBusyWhy === 'function') ? String(window.__ckBusyWhy() || '') : 'no-why'; } catch (e) { busy = 'err'; }
+    return { resp: JSON.stringify(r === undefined ? null : r).slice(0, 200), thrown: thrown.slice(0, 160), status, id, busy };
   });
   try { await Promise.race([two.app.close(), sleep(8000)]); } catch (e) {}
 
@@ -354,8 +359,14 @@ try {
     lan_end_to_end_under_600ms: lan.ms > 0 && lan.ms < 600,
     page_prints_under_1000ms: kot.ms > 0 && kot.ms < 1000 && counter.ms > 0 && counter.ms < 1000,
     no_empty_slip: slips.every((c) => (c.slip && c.slip.size > 0)),
-    // A printer that does not exist must not print a bill: no paper, and the bill stays open.
-    missing_printer_refuses: fb.mode === 'raw' && !(fb.port && (fb.port.size > 5000 || fb.port.pdf)) && !!(fb.pageResp && fb.pageResp.status && fb.pageResp.status !== 'billed'),
+    // The packaged page is the one served by the shell, and it is the page that still offers the
+    // document bridge. Named for what it is so it is never asked of the live origin.
+    packaged_page_offers_the_document_bridge: out.docBridge === true,
+    // A printer that does not exist must not print a bill: no paper, the bill stays open, and the
+    // table stays busy so the counter cannot move on as if the bill had gone.
+    missing_printer_refuses: fb.mode === 'raw' && !(fb.port && (fb.port.size > 5000 || fb.port.pdf)) && !!(fb.pageResp && fb.pageResp.status && fb.pageResp.status !== 'billed') && !!(fb.pageResp && fb.pageResp.busy),
+    // And the page has to be told the print failed, not left believing it went.
+    page_told_the_print_failed: !!(fb.pageResp && (/false/.test(String(fb.pageResp.resp || '')) || fb.pageResp.thrown)),
     // The raw helper gone with the printer present, offline: the document path must still put
     // paper out. The same proof on the live origin is live_helper_unavailable_prints.
     offline_helper_unavailable_prints: helperOff.mode !== 'raw' && !!((helperOff.port && helperOff.port.size > 5000) || (helperOff.port && helperOff.port.pdf)),

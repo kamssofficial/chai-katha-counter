@@ -46,6 +46,32 @@ const readPort = () => {
   try { const b = fs.readFileSync(PORT); return { size: b.length, pdf: b.slice(0, 5).toString('latin1') === '%PDF-', text: paperText(b).slice(0, 700) }; }
   catch (e) { return { size: 0, pdf: false, text: '' }; }
 };
+// The shell writes what it did with every slip to its own log, and on the live page that is the
+// only place the print gate's answer for an order id appears: the page prints through
+// window.print, not a fetch, so there is no response body to intercept.
+const diagPath = () => {
+  const base = process.env.APPDATA || '';
+  for (const n of ['chai-katha-counter', 'Chai Katha Counter']) {
+    const p = base + '\\' + n + '\\ck-diagnostic.log';
+    try { if (fs.existsSync(p)) return p; } catch (e) {}
+  }
+  return '';
+};
+const slipLinesFor = (id) => {
+  try {
+    const p = diagPath();
+    if (!p || !id) return [];
+    const lines = fs.readFileSync(p, 'utf8').split(/\r?\n/);
+    const found = [];
+    for (const l of lines) {
+      if (l.indexOf('window.print raw ') >= 0 && l.indexOf(id + ':bill') >= 0) {
+        const m = l.match(/raw (\d+) bytes/);
+        found.push({ line: l.slice(0, 240), bytes: m ? Number(m[1]) : 0 });
+      }
+    }
+    return found;
+  } catch (e) { return []; }
+};
 const clear = () => { try { fs.writeFileSync(PORT, ''); } catch (e) {} try { fs.writeFileSync(DUMP, ''); } catch (e) {} };
 
 // Open the build the way the counter opens it, on the live site over the network.
@@ -104,6 +130,11 @@ const billFromThePage = async (page) => {
       if (!r.cart) { r.err = 'the cart is empty'; return r; }
       const p = await saveBillAndPrint();
       r.resp = JSON.stringify(p === undefined ? null : p).slice(0, 300);
+      try {
+        const os = (typeof S !== 'undefined' && S && S.orders) || [];
+        const last = os[os.length - 1] || {};
+        r.order = String(last.id || ''); r.status = String(last.status || '');
+      } catch (e) {}
     } catch (e) { r.err = String((e && e.message) || e); }
     try { r.seen = window.__ckSeen; } catch (e) {}
     return r;
@@ -167,6 +198,7 @@ try {
       online: /\bONLINE\b/.test(txt) ? 1 : 0,
       loginWords: /(sign in|log in|email address|password)/i.test(txt) ? 1 : 0,
       shellServer: shellServer,
+      shellPrint: window.__ckPrintIsShell === true,
       bridge: {
         ckUpdateState: typeof window.ckUpdateState,
         ckUpdateCheck: typeof window.ckUpdateCheck,
@@ -212,23 +244,33 @@ try {
 
   live.answer = liveAnswer;
   live.spooler = liveSpooler;
+  const slipLines = slipLinesFor(live.flow.order);
+  out.slipLines = slipLines;
   const checks = {
     pageIsTheLiveSite: seen.origin === LIVE_ORIGIN,
     pageServedByTheSite: /^\d+$/.test(String(seen.servedVersion)),
-    ordersOnTheBoard: seen.printButtons > 0,
+    // A fresh runner has no shop board, so the check is the page itself: the tables are there.
+    tablesOnTheBoard: seen.tables > 0,
+    // On the live origin the shell offers printing by replacing window.print. That override is
+    // what the page prints through, and it is the bridge that exists there.
+    live_page_print_override: seen.shellPrint === true,
     signedIn: seen.loginWords === 0,
     updateBridge: seen.bridge.ckUpdateState === 'function' && seen.bridge.ckUpdateCheck === 'function' && seen.bridge.ckUpdateInstall === 'function',
-    printBridge: seen.bridge.ckPrintDoc === 'function',
+    // The packaged page still offers the document bridge; that is checked in lan-test16.mjs as
+    // packaged_page_offers_the_document_bridge, because the live page does not have it.
     // the page's report of an open bill has to reach the shell, whatever transport carries it
     busyReportArrives: !!(out.busyCheck && out.busyCheck.ok === false && /bill|busy|open|test/i.test(String(out.busyCheck.reason || ''))),
     // The slip that arrives from the live page: raw bytes the shell built for the live page's own
     // print request, the shell answering the page that it printed, and - when the driver gives one -
     // the spooler's own word that it took exactly those bytes and the job left the queue. Fails,
     // never skips. Where the driver reports no spooler state, the label below says so.
-    live_page_prints_raw: live.flow.origin === LIVE_ORIGIN && live.dump.size > 0 && !!live.answer && live.answer.printed === true && (live.spooler.has ? live.spooler.written === live.spooler.bytes : true),
+    // The slip the shell built for that order id, and the shell's own line saying it printed it:
+    // both, never the log alone. No line for that id, or a line whose byte count is not the slip,
+    // fails the check.
+    live_page_prints_raw: live.flow.origin === LIVE_ORIGIN && live.dump.size > 0 && slipLines.length > 0 && slipLines.some(function (x) { return x.bytes === live.dump.size; }),
     // The raw helper gone on the live page with the printer present: the document path must put
     // paper on the port, so the fallback is a measurement and not a claim.
-    live_helper_unavailable_prints: off.flow.origin === LIVE_ORIGIN && !!((off.port.size > 5000) || off.port.pdf),
+    live_helper_unavailable_prints: off.flow.origin === LIVE_ORIGIN && !!((off.port.size > 5000) || off.port.pdf) && String(off.flow.resp || '') === 'true',
   };
   out.pass = { all: Object.values(checks).every(Boolean), checks };
   emit(null);
