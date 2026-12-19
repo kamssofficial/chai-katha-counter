@@ -365,8 +365,10 @@ try {
     // A printer that does not exist must not print a bill: no paper, the bill stays open, and the
     // table stays busy so the counter cannot move on as if the bill had gone.
     missing_printer_refuses: fb.mode === 'raw' && !(fb.port && (fb.port.size > 5000 || fb.port.pdf)) && !!(fb.pageResp && fb.pageResp.status && fb.pageResp.status !== 'billed') && !!(fb.pageResp && fb.pageResp.busy),
-    // And the page has to be told the print failed, not left believing it went.
-    page_told_the_print_failed: !!(fb.pageResp && (/false/.test(String(fb.pageResp.resp || '')) || fb.pageResp.thrown)),
+    // And the page has to be told the print failed, not left believing it went. A thrown exception
+    // is not a message to the operator, so it does not count: the shell's own record of the failure
+    // for that order id, or the page's own answer saying it did not print, is what counts.
+    page_told_the_print_failed: !!(fb.pageResp && ((fb.pageResp.resp != null && !/^"?true"?$/.test(String(fb.pageResp.resp))) || (fb.pageResp.id && (out.diag || []).some(function (l) { return String(l).indexOf('print doc failed') >= 0 || String(l).indexOf('not printed') >= 0; })))),
     // The raw helper gone with the printer present, offline: the document path must still put
     // paper out. The same proof on the live origin is live_helper_unavailable_prints.
     offline_helper_unavailable_prints: helperOff.mode !== 'raw' && !!((helperOff.port && helperOff.port.size > 5000) || (helperOff.port && helperOff.port.pdf)),

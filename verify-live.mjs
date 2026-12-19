@@ -72,6 +72,18 @@ const slipLinesFor = (id) => {
     return found;
   } catch (e) { return []; }
 };
+const docLinesFor = (id) => {
+  try {
+    const p = diagPath();
+    if (!p || !id) return [];
+    const lines = fs.readFileSync(p, 'utf8').split(/\r?\n/);
+    const found = [];
+    for (const l of lines) {
+      if (l.indexOf('print doc printed ' + id + ':bill') >= 0) found.push(l.slice(0, 240));
+    }
+    return found;
+  } catch (e) { return []; }
+};
 const clear = () => { try { fs.writeFileSync(PORT, ''); } catch (e) {} try { fs.writeFileSync(DUMP, ''); } catch (e) {} };
 
 // Open the build the way the counter opens it, on the live site over the network.
@@ -239,7 +251,8 @@ try {
   clear();
   const two = await launch({ CK_RAW_HELPER: 'off' });
   const off = await billFromThePage(two.page);
-  out.helperOffBill = { origin: off.flow.origin, seeded: off.flow.seeded, cart: off.flow.cart, err: off.flow.err, resp: off.flow.resp, slip: off.dump.size, paper: off.port.size, pdf: off.port.pdf, asked: (off.flow.seen && off.flow.seen.prints) || [], docs: (off.flow.seen && off.flow.seen.docs) || [] };
+  const offDocLines = docLinesFor(off.flow.order);
+  out.helperOffBill = { origin: off.flow.origin, seeded: off.flow.seeded, cart: off.flow.cart, err: off.flow.err, resp: off.flow.resp, slip: off.dump.size, paper: off.port.size, pdf: off.port.pdf, asked: (off.flow.seen && off.flow.seen.prints) || [], docs: (off.flow.seen && off.flow.seen.docs) || [], docLines: offDocLines };
   try { await Promise.race([two.app.close(), sleep(10000)]); } catch (e) {}
 
   live.answer = liveAnswer;
@@ -270,7 +283,9 @@ try {
     live_page_prints_raw: live.flow.origin === LIVE_ORIGIN && live.dump.size > 0 && slipLines.length > 0 && slipLines.some(function (x) { return x.bytes === live.dump.size; }),
     // The raw helper gone on the live page with the printer present: the document path must put
     // paper on the port, so the fallback is a measurement and not a claim.
-    live_helper_unavailable_prints: off.flow.origin === LIVE_ORIGIN && !!((off.port.size > 5000) || off.port.pdf) && String(off.flow.resp || '') === 'true',
+    // Paper on the port, the shell's own line that the document printed for that order id, and the
+    // page's answer. The line is the shell's print result, not a generic success return.
+    live_helper_unavailable_prints: off.flow.origin === LIVE_ORIGIN && !!((off.port.size > 5000) || off.port.pdf) && offDocLines.length > 0 && String(off.flow.resp || '') === 'true',
   };
   out.pass = { all: Object.values(checks).every(Boolean), checks };
   emit(null);
