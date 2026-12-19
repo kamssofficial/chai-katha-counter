@@ -66,6 +66,7 @@ const launch = async (name, extraEnv, blockNet) => {
   fs.mkdirSync(profile, { recursive: true });
   const env = Object.assign({}, process.env, extraEnv || {});
   if (TARGET === 'P') delete env.CK_URL; else env.CK_URL = LIVE;
+  ps('rundll32 printui.dll,PrintUIEntry /y /n "CKTest"');
   const args = ['--user-data-dir=' + profile, '--no-sandbox'];
   if (blockNet) args.push('--proxy-server=127.0.0.1:9');
   const app = await electron.launch({ executablePath: EXE, args: args, env: env, timeout: 150000 });
@@ -165,10 +166,10 @@ const main = async () => {
   {
     const p = await launch('c2', {}, TARGET === 'P');
     await seedShop(p.page);
-    ps('Suspend-Printer -Name CKTest');
+    ps("Invoke-CimMethod -InputObject (Get-CimInstance Win32_Printer -Filter \"Name='CKTest'\") -MethodName Pause | Out-Null");
     const r = await billFlow(p.page, 'D2');
     const jobs = ps('Get-PrintJob -PrinterName CKTest | Select-Object Id,Size,JobStatus | ConvertTo-Json -Compress');
-    ps('Resume-Printer -Name CKTest');
+    ps("Invoke-CimMethod -InputObject (Get-CimInstance Win32_Printer -Filter \"Name='CKTest'\") -MethodName Resume | Out-Null");
     ps('Get-PrintJob -PrinterName CKTest | Remove-PrintJob -ErrorAction SilentlyContinue');
     cell('out-of-paper', Object.assign({ note: 'paused printer stands in for a paper-out sensor', jobs: jobs }, r));
     await p.app.close().catch(() => {});
@@ -371,6 +372,27 @@ const main = async () => {
     await sleep(5000);
     const paper = readAll();
     cell('kot-after-bill', { note: 'a bill then a KOT back to back; the port holds ' + paper.port + ' bytes, the raw hook ' + paper.raw, ms, pageResp: r, told: await toast(p.page), closed: {}, paper });
+    await p.app.close().catch(() => {});
+  }
+  // ---- cell 15: a bill and a KOT back to back, both slips counted
+  {
+    const p = await launch('c15', {}, TARGET === 'P');
+    await seedShop(p.page);
+    truncate();
+    const t0 = Date.now();
+    const bill = await billFlow(p.page, 'D20');
+    const billPaper = bill.paper;
+    truncate();
+    const kot = await kotFlow(p.page, 'D21');
+    const kotPaper = kot.paper;
+    cell('bill-and-kot', { note: 'a bill then a KOT, each read separately', ms: Date.now() - t0,
+      pageResp: { bill: bill.pageResp, kot: kot.pageResp },
+      told: { bill: bill.told, kot: kot.told },
+      closed: { bill: bill.closed },
+      paper: { port: billPaper.port + kotPaper.port, raw: billPaper.raw + kotPaper.raw,
+        head: billPaper.head, escpos: billPaper.escpos,
+        text: ('BILL: ' + billPaper.text.slice(0, 300) + ' || KOT: ' + kotPaper.text.slice(0, 300)).slice(0, 700),
+        billPort: billPaper.port, billRaw: billPaper.raw, kotPort: kotPaper.port, kotRaw: kotPaper.raw } });
     await p.app.close().catch(() => {});
   }
 };
