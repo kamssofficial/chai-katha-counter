@@ -1,18 +1,17 @@
-name: Install 0.1.53 over 0.1.22
-# He is on 0.1.22, from before the updater existed, so 0.1.53 is a manual install on the shop PC.
-# This run does that install on a Windows machine and checks what he would notice: one counter
-# afterwards at 0.1.53, the shortcut still there, his app files still there, and the page's own
-# storage - login, printer choice, settings - still readable from the new build.
+name: Board on 0.1.53
+# 0.1.22 loads the page from the site; 0.1.53 loads the page it carries, from 127.0.0.1:41739.
+# This run installs 0.1.53 the way the shop installs it and reads the board three ways, so that
+# "shows nothing" can be told apart from "still loading", and a missing data connection comes with
+# its reason instead of a guess.
 on:
   workflow_dispatch:
   push:
     paths:
-      - 'oldinstall.mjs'
       - '.github/workflows/oldinstall.yml'
 permissions:
   contents: read
 jobs:
-  upgrade:
+  board:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,79 +19,36 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Fetch both installers
+      - name: Install 0.1.53 the way the shop installs it
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/kamssofficial/chai-katha-counter/releases/download/v0.1.22/Chai-Katha-Counter-Setup-0.1.22.exe' -OutFile old.exe
+          $ErrorActionPreference = 'Continue'
           Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/kamssofficial/chai-katha-counter/releases/download/v0.1.53/Chai-Katha-Counter-Setup-0.1.53.exe' -OutFile new.exe
-          $o = Get-Item old.exe; $n = Get-Item new.exe
-          Write-Host ("old.exe " + $o.Length + " new.exe " + $n.Length)
-          if ($o.Length -lt 50000000) { throw 'the 0.1.22 installer did not download' }
-          if ($n.Length -lt 50000000) { throw 'the 0.1.53 installer did not download' }
-
-      - name: Install 0.1.22 and record what the shop has now
-        shell: pwsh
-        run: |
-          Start-Process -FilePath (Resolve-Path old.exe) -ArgumentList '/S' -Wait
-          Start-Sleep -Seconds 12
-          $lines = @()
-          $exes = @(Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'Uninstall*' })
-          foreach ($e in $exes) { $lines += ("exe " + $e.FullName + " product=" + $e.VersionInfo.ProductVersion + " file=" + $e.VersionInfo.FileVersion) }
-          $lnks = @()
-          $lnks += @(Get-ChildItem "$env:USERPROFILE\Desktop" -Filter *.lnk -ErrorAction SilentlyContinue)
-          $lnks += @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*Chai*' })
-          foreach ($l in $lnks) { $lines += ("lnk " + $l.FullName) }
-          $u = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*Chai*' })
-          foreach ($e in $u) { $lines += ("uninstall " + $e.DisplayName + " | " + $e.DisplayVersion + " | " + $e.InstallLocation) }
-          $lines += ("uninstall-entries " + $u.Count)
-          $appdata = "$env:APPDATA\Chai Katha Counter"
-          if (Test-Path $appdata) { foreach ($f in (Get-ChildItem $appdata -Recurse -ErrorAction SilentlyContinue | Select-Object -First 40)) { $lines += ("appdata " + $f.FullName.Replace($appdata, '') + " " + $f.Length) } } else { $lines += 'appdata (none)' }
-          $app = ($exes | Where-Object { $_.Name -like '*Counter*.exe' } | Select-Object -First 1)
-          if (-not $app) { $app = ($exes | Select-Object -First 1) }
-          if (-not $app) { throw 'no counter exe after installing 0.1.22' }
+          $n = Get-Item new.exe
+          Write-Host ("installer " + $n.Length + " bytes")
+          if ($n.Length -lt 50000000) { Write-Host '::error title=SNAP53::the 0.1.53 installer did not download'; exit 1 }
+          $p = Start-Process -FilePath (Resolve-Path new.exe).Path -ArgumentList '/S' -Wait -PassThru
+          Write-Host ("installer exit " + $p.ExitCode)
+          $app = $null
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Seconds 2
+            $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($app) { break }
+          }
+          if (-not $app) { Write-Host '::error title=SNAP53::no counter exe 60s after the installer exited'; exit 1 }
           "CK_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
-          Write-Host ("installed " + $app.FullName)
+          $lines = @()
+          $lines += ("exe " + $app.FullName + " product=" + $app.VersionInfo.ProductVersion)
+          foreach ($l in @(Get-ChildItem "$env:USERPROFILE\Desktop" -Filter *.lnk -ErrorAction SilentlyContinue)) { $lines += ("lnk " + $l.FullName) }
+          foreach ($l in @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*Chai*' })) { $lines += ("lnk " + $l.FullName) }
+          foreach ($u in @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*Chai*' })) { $lines += ("uninstall " + $u.DisplayName + " | " + $u.DisplayVersion) }
           Write-Host ($lines -join "`n")
-          Write-Host ("::error title=SNAP-BEFORE::" + (($lines -join ' | ')).Substring(0, [Math]::Min(6000, ($lines -join ' | ').Length)))
+          Write-Host ("::error title=SNAP53::" + ($lines -join ' | '))
 
-      - name: Open 0.1.22 and write a marker into its storage
+      - name: Read the board, three ways
         shell: pwsh
         run: |
           npm init -y | Out-Null
           npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
-          $out = (& node oldinstall.mjs before 2>&1 | Out-String)
-          Write-Host $out
-
-      - name: Install 0.1.53 over the top, the way he will
-        shell: pwsh
-        run: |
-          Start-Process -FilePath (Resolve-Path new.exe) -ArgumentList '/S' -Wait
-          Start-Sleep -Seconds 12
-          $lines = @()
-          $exes = @(Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'Uninstall*' })
-          foreach ($e in $exes) { $lines += ("exe " + $e.FullName + " product=" + $e.VersionInfo.ProductVersion + " file=" + $e.VersionInfo.FileVersion) }
-          $lnks = @()
-          $lnks += @(Get-ChildItem "$env:USERPROFILE\Desktop" -Filter *.lnk -ErrorAction SilentlyContinue)
-          $lnks += @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*Chai*' })
-          foreach ($l in $lnks) { $lines += ("lnk " + $l.FullName) }
-          $u = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*Chai*' })
-          foreach ($e in $u) { $lines += ("uninstall " + $e.DisplayName + " | " + $e.DisplayVersion + " | " + $e.InstallLocation) }
-          $lines += ("uninstall-entries " + $u.Count)
-          $lines += ("exe-count " + $exes.Count)
-          $appdata = "$env:APPDATA\Chai Katha Counter"
-          if (Test-Path $appdata) { foreach ($f in (Get-ChildItem $appdata -Recurse -ErrorAction SilentlyContinue | Select-Object -First 40)) { $lines += ("appdata " + $f.FullName.Replace($appdata, '') + " " + $f.Length) } } else { $lines += 'appdata (none)' }
-          $app = ($exes | Where-Object { $_.Name -like '*Counter*.exe' } | Select-Object -First 1)
-          if (-not $app) { throw 'no counter exe after installing 0.1.53' }
-          "CK_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
-          Write-Host ("now " + $app.FullName)
-          Write-Host ($lines -join "`n")
-          Write-Host ("::error title=SNAP-AFTER::" + (($lines -join ' | ')).Substring(0, [Math]::Min(6000, ($lines -join ' | ').Length)))
-
-      - name: Open 0.1.53 and read the same storage back
-        shell: pwsh
-        run: |
-          $out = (& node oldinstall.mjs after 2>&1 | Out-String)
-          Write-Host $out
-          $out = (& node oldinstall.mjs compare 2>&1 | Out-String)
+          $out = (& node board53.mjs 2>&1 | Out-String)
           Write-Host $out
