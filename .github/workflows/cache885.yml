@@ -1,0 +1,57 @@
+name: One open, then offline
+# The shop's own sequence on a real Windows machine: the deploy has already happened, so open the
+# counter once, close it straight away, cut the network, cold start. Runs only when asked.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  oneopen:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install the published counter
+        shell: pwsh
+        run: |
+          $exe = "$env:RUNNER_TEMP\setup.exe"
+          $url = 'https://github.com/kamssofficial/chai-katha-counter/releases/latest/download/Chai-Katha-Counter-Setup-0.1.53.exe'
+          Invoke-WebRequest -Uri $url -OutFile $exe
+          Write-Host "installer bytes: $((Get-Item $exe).Length)"
+          Start-Process -FilePath $exe -ArgumentList '/S','/D=C:\CK885' -Wait
+          Start-Sleep -Seconds 5
+          $app = (Get-ChildItem 'C:\CK885' -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1).FullName
+          if (-not $app) { throw 'no counter exe after install' }
+          "CK_EXE=$app" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "installed: $app ($((Get-Item $app).VersionInfo.ProductVersion))"
+      - name: One open, close, cut the network, cold start
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-profile
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+          node cache885.mjs
+      - name: Gate the answer on the numbers
+        shell: pwsh
+        run: |
+          $r = Get-Content cache885-report.json -Raw | ConvertFrom-Json
+          if ($r.fatal) { throw ("the test did not finish: " + $r.fatal) }
+          if (-not $r.pass) { throw 'the test wrote no verdict' }
+          $want = @('one_open_leaves_the_current_cache','shell_files_at_close','offline_tiles','offline_styled','offline_fonts','offline_app_state','offline_tappable')
+          $bad = @()
+          foreach ($k in $want) { if (-not $r.pass.PSObject.Properties[$k] -or -not $r.pass.$k) { $bad += $k } }
+          Write-Host ("summary: " + ($r.summary | ConvertTo-Json -Compress -Depth 6))
+          if ($bad.Count -gt 0) { throw ("one-open gate failed: " + ($bad -join ', ')) }
+          Write-Host 'one open was enough'
+      - name: Keep the screenshot and the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oneopen
+          path: |
+            offline-885.png
+            cache885-report.json
