@@ -5048,3 +5048,23 @@ html,body{background:#f5f4f9!important;background-image:none!important;min-heigh
   .ptabs{gap:6px!important;padding-left:0!important;padding-right:0!important}
   .ptabs button{flex:1 1 0!important;min-width:0!important;padding-left:4px!important;padding-right:4px!important;font-size:15px!important;white-space:nowrap}
 }
+
+/* 878: four controls had no pressed state at all - the hamburger, the sync pill, the header
+   Add Order button and the bill FAB. They now answer a finger the same way everything else does. */
+.hbtn:active,.syncpill:active,.ht2:active,.ckbillfab:active{
+  transform:scale(.94)!important;filter:brightness(.9)!important;transition:transform .07s ease,filter .07s ease!important}
+@media (prefers-reduced-motion:reduce){
+  .hbtn:active,.syncpill:active,.ht2:active,.ckbillfab:active{transform:none!important}
+}
+/* 878: the floating + sat on top of the last card and hid its total at 320. The list keeps clear of
+   it at every width; the FAB itself never covers card content. */
+.homeview{padding-bottom:calc(104px + env(safe-area-inset-bottom))!important}
+.grid.tables{padding-bottom:8px}
+/* 878: each tile paints inside its own box, so scrolling the grid does not re-do layout for the
+   whole page. */
+.tcard{contain:layout style paint}
+
+/* 880: the element that actually scrolls the tables is the main region inside .homeview, not
+   .homeview itself, so the earlier padding landed on a box that does not scroll. This is the one
+   that needs to clear the floating + button. */
+.homeview main{padding-bottom:calc(96px + env(safe-area-inset-bottom))!important}
