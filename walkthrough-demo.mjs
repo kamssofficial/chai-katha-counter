@@ -129,20 +129,10 @@ const stopRec = async () => {
   try { return fs.statSync(OUT).size; } catch (e) { return 0; }
 };
 
-// A shop that does not exist: invented name, invented menu, invented tables. The page's own
-// data is never fetched (the network is blocked at launch), so nothing real can appear on screen
-// and nothing can be written anywhere.
-const DEMO = {
-  settings: { shopName: 'Demo Cafe', shopCode: 'DEMO', shopAddress: '12 Demo Street, Demotown', waiters: ['Demo Waiter'], indoorTables: 6, outdoorTables: 3, gstPct: 0, pin: '', kotSplit: false },
-  menu: [
-    { id: 'd1', name: 'Masala Chai', price: 20, cat: 'Chai' },
-    { id: 'd2', name: 'Filter Coffee', price: 25, cat: 'Coffee' },
-    { id: 'd3', name: 'Ginger Tea', price: 20, cat: 'Chai' },
-    { id: 'd4', name: 'Veg Samosa', price: 30, cat: 'Snacks' },
-    { id: 'd5', name: 'Banana Chips', price: 40, cat: 'Snacks' },
-    { id: 'd6', name: 'Lemon Soda', price: 35, cat: 'Drinks' },
-  ],
-};
+// His real menu and prices, from the public price list; his real tables D1 to D25; and an order
+// set that starts empty and stays empty. The network is blocked at launch, so his orders cannot
+// be fetched and nothing can be written.
+const DEMO = JSON.parse(fs.readFileSync(process.env.CK_FIXTURE || 'menu-fixture.json', 'utf8'));
 
 try {
   const env = Object.assign({}, process.env);
@@ -156,9 +146,10 @@ try {
   await sleep(2000);
   await geom();
 
+  out.fixtureSource = DEMO.source || '';
   out.seeded = await page.evaluate((demo) => {
     try {
-      S.settings = Object.assign({}, S.settings || {}, demo.settings);
+      S.settings = Object.assign({}, S.settings || {}, demo.settings, { shopAddress: '', pin: '', kotSplit: false });
       S.menu = demo.menu.slice();
       S.orders = [];
       S.cart = {};
@@ -176,9 +167,9 @@ try {
   await startRec();
 
   await step('open a table', () => tap(/^D1$/i, 'table D1', 1800, '.grid.tables button, button'));
-  await step('add the first item', () => tap(/Masala Chai/i, 'Masala Chai', 900, 'button'));
-  await step('add a second item', () => tap(/Veg Samosa/i, 'Veg Samosa', 900, 'button'));
-  await step('add a third item', () => tap(/Filter Coffee/i, 'Filter Coffee', 900, 'button'));
+  await step('add the first item', () => tap(/Kadak Chai/i, 'Kadak Chai', 900, 'button'));
+  await step('add a second item', () => tap(/Sulaimani/i, 'Sulaimani', 900, 'button'));
+  await step('add a third item', () => tap(/Oreo Shake/i, 'Oreo Shake', 900, 'button'));
   await step('open the cart', () => tap(/view cart|cart|checkout|bill/i, 'the cart', 1600));
   await hold(1800);
   await step('search the menu', async () => {
