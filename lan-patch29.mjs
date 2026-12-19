@@ -39,7 +39,7 @@ const printHandler = [
   "    } catch (e) { return { ok: false, reason: String((e && e.message) || e) }; }",
   "    finally { ckPrintInFlight = Math.max(0, ckPrintInFlight - 1); try { if (!doc.isDestroyed()) doc.destroy(); } catch (e) {} }",
   "  });",
-].join('\\n');
+].join('\n');
 main = main.replace(handlerAnchor, handlerAnchor + '\\n' + printHandler);
 main = main.replace(handlerAnchor, handlerAnchor + '\n' + [
   '  // 0.1.55: the page cannot reach the loopback server - its own Content Security Policy forbids',
