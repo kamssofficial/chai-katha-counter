@@ -1,0 +1,86 @@
+name: Record the counter walkthrough (demo shop)
+# Records the desktop app on a runner with real input and a visible pointer, against a shop that
+# does not exist: the page is the shell's own copy, the network is blocked, and the board is
+# seeded from a fixture. Nothing real can appear and nothing is written anywhere.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run id that holds the dist-new artifact'
+        required: true
+      tables:
+        description: 'Comma separated table names to use'
+        required: false
+        default: 'VIDEO 1,VIDEO 2'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  record:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-new
+          path: dist-new
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install the candidate
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist-new -Filter '*.exe' | Select-Object -First 1).FullName
+          if (-not $setup) { Write-Host '::error title=VIDEO::no installer in the artifact'; exit 1 }
+          Write-Host ("installing " + $setup + " (" + (Get-Item $setup).Length + " bytes)")
+          $app = $null
+          for ($try = 1; $try -le 3 -and -not $app; $try++) {
+            $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru -ErrorAction SilentlyContinue
+            Write-Host ("attempt ${try}: installer exit " + $(if ($p) { $p.ExitCode } else { 'no process' }))
+            for ($i = 0; $i -lt 45 -and -not $app; $i++) {
+              Start-Sleep -Seconds 2
+              $app = Get-ChildItem "$env:LOCALAPPDATA\Programs","C:\Program Files","C:\Program Files (x86)" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            }
+            if (-not $app) { Start-Sleep -Seconds 5 }
+          }
+          if (-not $app) { Write-Host '::error title=VIDEO::no counter exe after three attempts'; exit 1 }
+          "CK_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host ("counter " + $app.VersionInfo.ProductVersion + " at " + $app.FullName)
+      - name: Try 1920x1080
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop; Write-Host 'resolution set to 1920x1080' }
+          catch { Write-Host ('Set-DisplayResolution did not work: ' + $_.Exception.Message) }
+          Add-Type -AssemblyName System.Windows.Forms
+          $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host ('screen now: ' + $s.Width + 'x' + $s.Height)
+      - name: ffmpeg
+        shell: pwsh
+        run: |
+          $v = $null
+          try { $v = (& ffmpeg -version 2>&1 | Select-Object -First 1) } catch {}
+          if (-not $v) { choco install ffmpeg -y --no-progress | Out-Host }
+          Write-Host ("ffmpeg: " + (& ffmpeg -version 2>&1 | Select-Object -First 1))
+      - name: Record the walkthrough
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-demo-profile
+          CK_VIDEO_OUT: ${{ github.workspace }}\walkthrough.mp4
+          CK_WATCHDOG_MS: '1500000'
+          CK_TABLES: ${{ inputs.tables }}
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+          node walkthrough-demo.mjs
+          if (Test-Path walkthrough.mp4) { Write-Host ("video: " + (Get-Item walkthrough.mp4).Length + " bytes") }
+          if (Test-Path walkthrough.json) { Get-Content walkthrough.json -Raw | Write-Host }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: walkthrough
+          path: |
+            walkthrough.mp4
+            walkthrough.json
