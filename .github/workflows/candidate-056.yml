@@ -72,6 +72,7 @@ jobs:
           node lan-patch27.mjs
           node lan-patch28.mjs
           node lan-patch29.mjs
+          node lan-patch30.mjs
       - name: Install
         run: npm install --no-audit --no-fund
       - name: Build the newer build, do not publish
