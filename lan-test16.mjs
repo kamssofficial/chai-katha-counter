@@ -23,7 +23,12 @@ const out = { cases: [] };
 const emit = (e) => {
   try { if (e) out.fatal = String((e && e.stack) || e).split('\n').slice(0, 6).join(' | '); } catch (_) {}
   try { fs.writeFileSync('lan-report.json', JSON.stringify(out)); } catch (_) {}
-  try { console.log('::error title=PRINTMEASURE::' + JSON.stringify(out).slice(0, 14000).replace(/\n/g, ' ')); } catch (_) {}
+  try {
+    /* The verdict goes first: a truncated annotation that keeps the cases but loses the
+       pass object tells nobody which check failed. */
+    const ordered = { pass: out.pass || null, summary: out.summary || null, fatal: out.fatal || null, cases: out.cases, diag: out.diag };
+    console.log('::error title=PRINTMEASURE::' + JSON.stringify(ordered).slice(0, 14000).replace(/\n/g, ' '));
+  } catch (_) {}
 };
 process.on('uncaughtException', (e) => { emit(e); setTimeout(() => process.exit(0), 200); });
 process.on('unhandledRejection', (e) => { emit(e); setTimeout(() => process.exit(0), 200); });
@@ -151,11 +156,11 @@ try {
   });
 
   await lanCase(page, 'bill-cold', 'bill', 'raw-1');
-  await page.evaluate(() => { try { S.orders.push(Object.assign({}, S.orders[S.orders.length - 1], { id: 'raw-2', updatedAt: 2000 })); } catch (e) {} });
+  await page.evaluate(() => { try { S.orders.push(Object.assign({}, S.orders[S.orders.length - 1], { id: 'raw-2', updatedAt: NOW })); } catch (e) {} });
   await lanCase(page, 'bill-warm-1', 'bill', 'raw-2');
-  await page.evaluate(() => { try { S.orders.push(Object.assign({}, S.orders[S.orders.length - 1], { id: 'raw-3', updatedAt: 3000 })); } catch (e) {} });
+  await page.evaluate(() => { try { S.orders.push(Object.assign({}, S.orders[S.orders.length - 1], { id: 'raw-3', updatedAt: NOW })); } catch (e) {} });
   await lanCase(page, 'bill-warm-2', 'bill', 'raw-3');
-  await page.evaluate(() => { try { S.orders.push(Object.assign({}, S.orders[S.orders.length - 1], { id: 'raw-4', updatedAt: 4000 })); } catch (e) {} });
+  await page.evaluate(() => { try { S.orders.push(Object.assign({}, S.orders[S.orders.length - 1], { id: 'raw-4', updatedAt: NOW })); } catch (e) {} });
   await lanCase(page, 'kot-cold', 'kot', 'raw-4');
 
   // the counter's own Print bill: page -> shell, no HTTP
@@ -233,7 +238,7 @@ try {
     kot_printed_raw: kot.mode === 'raw' && kot.rawBytes > 0,
     bill_slip_is_the_bytes_sent: bill.rawBytes > 0 && bill.slip.size === bill.rawBytes,
     kot_slip_is_the_bytes_sent: kot.rawBytes > 0 && kot.slip.size === kot.rawBytes,
-    bill_slip_has_receipt: has(bill, ['chai katha', 'dine in', 'kadak chai', 'grand total', 'rs.']),
+    bill_slip_has_receipt: has(bill, ['chai katha', 'kadak chai', 'grand total', 'rs.', 'table']),
     kot_slip_has_order: has(kot, ['kot', 'kadak chai']),
     warm_raw_under_400ms: warm.printMs > 0 && warm.printMs < 400,
     bill_date_is_today: dateWithinADay,
