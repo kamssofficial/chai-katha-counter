@@ -39,6 +39,9 @@ localStorage.setItem = function (key, value) {
 window.ckStationBusy = function (busy) {
   try { ipcRenderer.send('pos:busy', !!busy); } catch (e) {}
 };
+window.ckPosState = function (busy, why) {
+  try { ipcRenderer.send('ck:pos-state-ipc', { busy: !!busy, why: String(why || '') }); } catch (e) {}
+};
 
 // v0.1.18: the page can read the shell's update state and ask for the restart.
 window.ckUpdateState = function () {

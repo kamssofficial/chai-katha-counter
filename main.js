@@ -37,6 +37,12 @@ function ckServeSite() {
 let mainWindow = null;
 let lastAutoReloadDay = '';
 let ckPrintInFlight = 0;
+let ckPosBusy = { busy: true, why: 'no-page-report', at: 0 };
+globalThis.__ckSetPosBusy = (busy, why) => { ckPosBusy = { busy: !!busy, why: String(why || ''), at: Date.now() }; };
+ipcMain.on('ck:pos-state-ipc', (event, state) => {
+  if (!fromMain(event) || !state || typeof state.busy !== 'boolean') return;
+  globalThis.__ckSetPosBusy(state.busy, state.why);
+});
 let keepFile = null;
 
 let closeLedgerFn = null;
@@ -234,7 +240,6 @@ if (!gotLock) {
       if(!(Number(v.version)>Number(APP_VERSION)))return 'current';
       if(S.view!=='home'||S.editOrderId||S.pendingPick||S.printedEdit)return 'busy-view';
       if(Object.values(S.cart||{}).some(x=>x.qty>0))return 'busy-cart';
-      if(document.getElementById('sheetRoot').children.length)return 'busy-sheet';
       if((document.getElementById('homeQuickIn')?.value||'').trim())return 'busy-typing';
       if(stationBusy||stationQueue.length||missedJobs.length||pendingPrints||orderActionBusy||syncFlushPromise||syncQueue.length)return 'busy-work';
       if(Object.values(draftStore().items||{}).some(d=>!ckDeletedDraft(d)&&(d.pendingPick||Object.values(d.cart||{}).some(x=>x.qty>0))))return 'busy-draft';
@@ -244,6 +249,7 @@ if (!gotLock) {
     let lastIdleReload = 0, watchBusy = false;
     const idleWatch = async () => {
       if (watchBusy || !mainWindow || mainWindow.isDestroyed()) return;
+      if (ckPosBusy.busy || !ckPosBusy.at || Date.now() - ckPosBusy.at > 12000) return;
       if (Date.now() - lastIdleReload < 30 * 60 * 1000) return;
       if (globalThis.__ckLedgerOpen && globalThis.__ckLedgerOpen()) return;
       let idle = 0;

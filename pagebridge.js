@@ -38,8 +38,6 @@ module.exports = `(function(){
         if (typeof S === 'undefined') return 'no-state';
         if (S.view !== 'home' || S.editOrderId || S.pendingPick || S.printedEdit) return 'view';
         if (Object.values(S.cart || {}).some(function(x){ return x && x.qty > 0; })) return 'cart';
-        var sheet = document.getElementById('sheetRoot');
-        if (sheet && sheet.children.length) return 'sheet';
         if (typeof pendingPrints !== 'undefined' && pendingPrints) return 'printing';
         return '';
       }catch(e){ return 'err'; }
@@ -48,9 +46,7 @@ module.exports = `(function(){
       setInterval(function(){
         var why = '';
         try{ why = window.__ckBusyWhy() || ''; }catch(e){ why = 'err'; }
-        try{
-          fetch('/ck/pos-state', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ busy: !!why, why: why }) }).catch(function(){});
-        }catch(e){}
+        try{ if(typeof window.ckPosState==='function') window.ckPosState(!!why, why); }catch(e){}
       }, 4000);
     }catch(e){}
     return 'installed';
