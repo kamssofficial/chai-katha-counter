@@ -95,8 +95,29 @@ try {
   // Give the window a moment to be a window, not a white rectangle, then close it.
   await one.page.waitForFunction(() => document.readyState === 'complete', { timeout: 30000 }).catch(() => {});
   const atCloseMs = Date.now() - one.t0;
+  // The window the shell made against the layout the page has: a counter that opens with half
+  // the screen unpainted is usually a window maximised after it was created, leaving the renderer
+  // at the old size until something resizes it.
+  const probe = async () => {
+    const win = await one.app.evaluate(async ({ BrowserWindow }) => {
+      try {
+        const w = BrowserWindow.getAllWindows()[0];
+        const b = w.getBounds();
+        const c = w.getContentBounds();
+        return { bounds: b, content: c, maximized: w.isMaximized(), zoom: w.webContents.getZoomFactor(), visible: w.isVisible() };
+      } catch (e) { return { err: String((e && e.message) || e) }; }
+    }).catch((e) => ({ err: String(e).slice(0, 120) }));
+    const view = await one.page.evaluate(() => ({
+      innerW: window.innerWidth, innerH: window.innerHeight, dpr: window.devicePixelRatio,
+      docW: document.documentElement.clientWidth, docH: document.documentElement.clientHeight,
+    })).catch(() => ({}));
+    return { win: win, view: view };
+  };
+  const layoutEarly = await probe();
+  await sleep(2500);
+  const layoutLate = await probe();
   const atClose = await readCache(one.page);
-  out.atClose = { upMs: atCloseMs, cache: atClose };
+  out.atClose = { upMs: atCloseMs, cache: atClose, layoutEarly: layoutEarly, layoutLate: layoutLate };
   const entriesAtClose = (atClose.held[0] || { urls: [] }).urls.length;
   const cacheName = (atClose.held[0] || {}).name || '';
   const shellAtClose = (atClose.held[0] || { urls: [] }).urls;
@@ -144,6 +165,8 @@ try {
     tilesAtClose: atClose.tiles,
     shellListAtClose: shellList,
     upMs: atCloseMs,
+    layoutEarly: layoutEarly,
+    layoutLate: layoutLate,
     offlineTilesMs: tilesMs,
     offlineTiles: look.tiles,
     tileStyle: look.tileStyle,
@@ -154,7 +177,10 @@ try {
     appVersion: look.appVersion,
     tap: tap,
   };
+  const innerW = (layoutLate.view && layoutLate.view.innerW) || 0;
+  const contentW = (layoutLate.win && layoutLate.win.content && layoutLate.win.content.width) || 0;
   out.pass = {
+    page_matches_window: contentW > 0 && innerW > 0 && Math.abs(innerW - contentW) <= 4,
     one_open_leaves_the_current_cache: cacheName.indexOf('chaiapp-v' + VERSION) >= 0,
     shell_files_at_close: asked.length > 0 && asked.every((u) => has(u)),
     offline_tiles: tilesMs >= 0 && look.tiles > 0,
