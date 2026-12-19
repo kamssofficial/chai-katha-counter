@@ -63,6 +63,17 @@ try {
   });
 
   out.page = seen;
+
+  // Do the page's reports actually reach the shell? The page cannot use the loopback address -
+  // its own Content Security Policy forbids it - so the report goes over IPC. Set what an open
+  // bill sets, give the page's own poller a few seconds, then ask the shell for a check: a shell
+  // that knows about the bill must refuse.
+  await page.evaluate(() => { window.__ckBusyWhy = function () { return 'test bill open'; }; });
+  await sleep(7000);
+  out.busyCheck = await page.evaluate(async () => {
+    try { return await window.ckUpdateCheck(); } catch (e) { return { threw: String((e && e.message) || e) }; }
+  });
+  await page.evaluate(() => { window.__ckBusyWhy = function () { return ''; }; });
   out.appVersion = (() => { try { return app.evaluate(async ({ app }) => app.getVersion()); } catch (e) { return 'unreadable'; } })();
   out.appVersion = await out.appVersion;
   await app.close().catch(() => {});
@@ -74,8 +85,8 @@ try {
     signedIn: seen.loginWords === 0,
     updateBridge: seen.bridge.ckUpdateState === 'function' && seen.bridge.ckUpdateCheck === 'function' && seen.bridge.ckUpdateInstall === 'function',
     printBridge: seen.bridge.ckPrintDoc === 'function',
-    // the page posts its receipt document and its open-bill state here, so it has to answer
-    shellServerUp: /^answered \d{3}$/.test(String(seen.shellServer || '')),
+    // the page's report of an open bill has to reach the shell, whatever transport carries it
+    busyReportArrives: !!(out.busyCheck && out.busyCheck.ok === false && /bill|busy|open|test/i.test(String(out.busyCheck.reason || ''))),
   };
   out.pass = { all: Object.values(checks).every(Boolean), checks };
   emit(null);
