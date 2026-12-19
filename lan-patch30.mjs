@@ -29,6 +29,7 @@ const newGo = [
 "                    job.kind = pkind;",
 "                    const raw = await printRaw(job);",
 "                    if (raw.ok) { markPrinted(pkey); logf('window.print raw ' + pkey + ' ' + raw.bytes + ' bytes in ' + raw.ms + ' ms'); try { cb(true); } catch (e) {} return; }",
+"                    if (raw.device) { logf('window.print not printed for ' + pkey + ': ' + (raw.reason || 'the device did not take it')); try { cb(false, raw.reason || 'the printer did not take the slip'); } catch (e) {} return; }",
 "                    logf('window.print raw unavailable for ' + pkey + ': ' + (raw.reason || 'unknown') + '; using document fallback');",
 "                  } else { logf('window.print has no receipt data for ' + pkey + '; using document fallback'); }",
 "                } catch (e) { logf('window.print raw attempt failed for ' + pkey + ': ' + ((e && e.message) || e)); }",

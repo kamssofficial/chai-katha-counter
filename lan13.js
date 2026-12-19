@@ -343,25 +343,71 @@ function start(opts) {
       '  public static extern bool EndPagePrinter(IntPtr hPrinter);',
       '  [DllImport("winspool.Drv", EntryPoint="WritePrinter", SetLastError=true)]',
       '  public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);',
-      '  public static int Send(string printer, byte[] bytes) {',
+      '  [StructLayout(LayoutKind.Sequential)]',
+      '  public class JOB_INFO_1 {',
+      '    public IntPtr pPrinterName;',
+      '    public IntPtr pMachineName;',
+      '    public IntPtr pUserName;',
+      '    public IntPtr pDocument;',
+      '    public IntPtr pDatatype;',
+      '    public IntPtr pStatus;',
+      '    public uint JobId;',
+      '    public uint Status;',
+      '    public uint Priority;',
+      '    public uint Position;',
+      '    public uint TotalPages;',
+      '    public uint PagesPrinted;',
+      '  }',
+      '  [DllImport("winspool.Drv", EntryPoint="EnumJobsW", SetLastError=true, CharSet=CharSet.Unicode)]',
+      '  public static extern bool EnumJobs(IntPtr hPrinter, uint FirstJob, uint NoJobs, uint Level, IntPtr pJob, uint cbBuf, out uint pcbNeeded, out uint pcReturned);',
+      '  public static int JobState(IntPtr h, uint id) {',
+      '    uint need = 0, got = 0;',
+      '    EnumJobs(h, 0, 255, 1, IntPtr.Zero, 0, out need, out got);',
+      '    if (need == 0) return -1;',
+      '    IntPtr buf = Marshal.AllocHGlobal((int)need);',
+      '    try {',
+      '      if (!EnumJobs(h, 0, 255, 1, buf, need, out need, out got)) return -3;',
+      '      int size = Marshal.SizeOf(typeof(JOB_INFO_1));',
+      '      for (int i = 0; i < got; i++) {',
+      '        IntPtr at = new IntPtr(buf.ToInt64() + i * size);',
+      '        JOB_INFO_1 ji = (JOB_INFO_1)Marshal.PtrToStructure(at, typeof(JOB_INFO_1));',
+      '        if (ji.JobId == id) return (int)ji.Status;',
+      '      }',
+      '      return -1;',
+      '    } finally { Marshal.FreeHGlobal(buf); }',
+      '  }',
+      '  public static string Send(string printer, byte[] bytes, int waitMs) {',
       '    IntPtr h;',
-      '    if (!OpenPrinter(printer, out h, IntPtr.Zero)) return -1;',
+      '    if (!OpenPrinter(printer, out h, IntPtr.Zero)) return "err open " + Marshal.GetLastWin32Error();',
       '    DOCINFOA di = new DOCINFOA();',
       '    di.pDocName = "Chai Katha receipt";',
       '    di.pDataType = "RAW";',
       '    int written = 0;',
-      '    if (StartDocPrinter(h, 1, di)) {',
-      '      if (StartPagePrinter(h)) {',
-      '        IntPtr p = Marshal.AllocCoTaskMem(bytes.Length);',
-      '        Marshal.Copy(bytes, 0, p, bytes.Length);',
-      '        if (!WritePrinter(h, p, bytes.Length, out written)) written = -2;',
-      '        Marshal.FreeCoTaskMem(p);',
-      '        EndPagePrinter(h);',
-      '      }',
+      '    uint jobId = 0;',
+      '    try {',
+      '      jobId = (uint)StartDocPrinter(h, 1, di);',
+      '      if (jobId == 0) { ClosePrinter(h); return "err startdoc " + Marshal.GetLastWin32Error(); }',
+      '      if (!StartPagePrinter(h)) { ClosePrinter(h); return "err startpage " + Marshal.GetLastWin32Error(); }',
+      '      IntPtr p = Marshal.AllocCoTaskMem(bytes.Length);',
+      '      Marshal.Copy(bytes, 0, p, bytes.Length);',
+      '      bool wrote = WritePrinter(h, p, bytes.Length, out written);',
+      '      Marshal.FreeCoTaskMem(p);',
+      '      EndPagePrinter(h);',
       '      EndDocPrinter(h);',
+      '      if (!wrote) { ClosePrinter(h); return "err write " + Marshal.GetLastWin32Error(); }',
+      '    } catch (Exception e) { try { ClosePrinter(h); } catch (Exception) {} return "err " + e.Message; }',
+      '    System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();',
+      '    int last = -2;',
+      '    while (sw.ElapsedMilliseconds < waitMs) {',
+      '      last = JobState(h, jobId);',
+      '      if (last == -1) { ClosePrinter(h); return "ok " + written + " printed"; }',
+      '      if (last < -1) break;',
+      '      if ((last & 0x663) != 0) { ClosePrinter(h); return "err held " + last; }',
+      '      if ((last & 0x80) != 0) { ClosePrinter(h); return "ok " + written + " printed"; }',
+      '      System.Threading.Thread.Sleep(40);',
       '    }',
       '    ClosePrinter(h);',
-      '    return written;',
+      '    return "ok " + written + " queued " + last;',
       '  }',
       '}',
     ];
@@ -374,16 +420,20 @@ function start(opts) {
       '  $line = [Console]::In.ReadLine()',
       '  if ($null -eq $line) { break }',
       '  if ($line.Trim() -eq "quit") { break }',
+      '  if ($line.StartsWith("state`t")) {',
+      '    $sp = $line.Substring(6)',
+      '    try { $ss = (Get-Printer -Name $sp -ErrorAction Stop).PrinterStatus.ToString(); [Console]::Out.WriteLine("state " + $ss) } catch { [Console]::Out.WriteLine("state missing") }',
+      '    [Console]::Out.Flush()',
+      '    continue',
+      '  }',
       '  $i = $line.IndexOf("`t")',
       '  if ($i -lt 1) { [Console]::Out.WriteLine("err badline"); [Console]::Out.Flush(); continue }',
       '  $printer = $line.Substring(0, $i)',
       '  $b64 = $line.Substring($i + 1)',
       '  try {',
       '    $bytes = [Convert]::FromBase64String($b64)',
-      '    $sw = [System.Diagnostics.Stopwatch]::StartNew()',
-      '    $n = [CkRawPrint]::Send($printer, $bytes)',
-      '    $sw.Stop()',
-      '    [Console]::Out.WriteLine("ok $n $($sw.ElapsedMilliseconds)")',
+      '    $r = [CkRawPrint]::Send($printer, $bytes, 700)',
+      '    [Console]::Out.WriteLine($r)',
       '  } catch {',
       '    [Console]::Out.WriteLine("err " + (($_.Exception.Message -replace "[\\r\\n]+", " ")))',
       '  }',
@@ -448,10 +498,25 @@ function start(opts) {
         if (/^ok\s/.test(line)) {
           const m = line.split(/\s+/);
           const written = Number(m[1]);
-          resolve({ ok: written === bytes.length, written: written, helperMs: Number(m[2]) || 0, reason: written === bytes.length ? '' : 'printer took ' + written + ' of ' + bytes.length + ' bytes' });
-        } else {
-          resolve({ ok: false, reason: (line.replace(/^err\s*/, '') || 'raw write failed').slice(0, 160) });
+          const verdict = String(m[2] || 'printed');
+          if (written !== bytes.length) {
+            resolve({ ok: false, device: true, written: written, reason: 'printer took ' + written + ' of ' + bytes.length + ' bytes' });
+            return;
+          }
+          if (verdict === 'printed') { resolve({ ok: true, device: true, written: written }); return; }
+          /* The spooler accepted the bytes but the job is still in the queue. That is only
+             paper if the device says it is ready; a paused queue, an offline printer or a
+             paper-out sensor all leave the job sitting there and must never read as printed. */
+          rawState(printer).then((state) => {
+            if (/offline|error|paused|paper|not\s*available|missing|door|jam|toner|intervention/i.test(state)) {
+              resolve({ ok: false, device: true, written: written, reason: 'printer is ' + state });
+            } else {
+              resolve({ ok: true, device: true, written: written, queued: true, state: state });
+            }
+          });
+          return;
         }
+        resolve({ ok: false, device: true, reason: (line.replace(/^err\s*/, '') || 'raw write failed').slice(0, 160) });
       };
       try {
         rawProc.stdin.write(printer.replace(/[\t\r\n]/g, ' ') + '\t' + bytes.toString('base64') + '\n');
@@ -461,6 +526,16 @@ function start(opts) {
       }
     });
   };
+
+  // Ask the device how it is, through the same warm helper. Used only when a job did not
+  // reach paper straight away, so the fast path pays nothing for it.
+  const rawState = (printer) => new Promise((resolve) => {
+    if (!rawProc || !rawWarm) return resolve('unknown');
+    const timer = setTimeout(() => { rawPending = null; resolve('unknown'); }, 4000);
+    rawPending = (line) => { clearTimeout(timer); rawPending = null; resolve(String(line || '').replace(/^state\s*/, '') || 'unknown'); };
+    try { rawProc.stdin.write('state\t' + String(printer).replace(/[\t\r\n]/g, ' ') + '\n'); }
+    catch (e) { clearTimeout(timer); rawPending = null; resolve('unknown'); }
+  });
 
   // Two slips can arrive together (a bill and its KOT); the helper answers one job at a
   // time, so the jobs are queued rather than allowed to cross.
@@ -530,7 +605,7 @@ function start(opts) {
     const r = await rawSendQueued(printer, bytes);
     const ms = Date.now() - t0;
     logf('raw slip ' + (r.ok ? 'written' : 'failed') + ' ' + (job.kind || 'bill') + ' ' + bytes.length + ' bytes to ' + printer + ' in ' + ms + ' ms' + (r.ok ? '' : ' (' + r.reason + ')'));
-    return { ok: r.ok, reason: r.reason, bytes: bytes.length, ms: ms, printer: printer, written: r.written, helperMs: r.helperMs };
+    return { ok: r.ok, device: !!r.device, reason: r.reason, bytes: bytes.length, ms: ms, printer: printer, written: r.written, queued: !!r.queued, state: r.state || '', helperMs: r.helperMs };
   };
 
   // Warmed at startup like the receipt window, so the first bill of the day does not pay
@@ -558,6 +633,18 @@ function start(opts) {
 
   const printHTML = async (html) => {
     const doc = wrapReceipt(html);
+    /* A document print to a device that is not there is the same lie as a raw write to one:
+       Chromium hands the job to the spooler and calls it printed. Ask the device first. */
+    try {
+      const dev = await rawPrinter();
+      if (dev) {
+        const st = await rawState(dev);
+        if (/offline|error|paused|paper|not\s*available|missing|door|jam|toner|intervention/i.test(st)) {
+          logf('receipt document not printed: printer is ' + st);
+          return { ok: false, device: true, reason: 'printer is ' + st };
+        }
+      }
+    } catch (e) {}
     const mode = String(process.env.CK_RECEIPT_MODE || 'inner').toLowerCase();
     const net0 = receiptNetCount;
     if (loop) { try { loop.reset(); } catch (e) {} }
@@ -602,6 +689,13 @@ function start(opts) {
           if (key) markPrinted(key);
           logf('print doc raw ' + (key || '(no id)') + ' ' + raw.bytes + ' bytes in ' + raw.ms + ' ms');
           return { ok: true, printed: true, id: id, kind: kind, ms: Date.now() - t0, t: { mode: 'raw', print: raw.ms, rawBytes: raw.bytes, printer: raw.printer, helperMs: raw.helperMs } };
+        }
+        if (raw.device) {
+          /* The raw slip was attempted and the device did not take it. Printing the same
+             receipt as a document would only hide that behind the spooler's "accepted",
+             so this is the answer: nothing reached the paper. */
+          logf('print doc not printed for ' + (key || '(no id)') + ': ' + (raw.reason || 'the device did not take it'));
+          return { ok: false, device: true, reason: raw.reason || 'the printer did not take the slip', id: id, kind: kind, ms: Date.now() - t0, t: { mode: 'raw', print: raw.ms, rawBytes: raw.bytes, printer: raw.printer } };
         }
         logf('raw slip not used for ' + (key || '(no id)') + ': ' + (raw.reason || 'unknown'));
       } else {
@@ -725,6 +819,11 @@ function start(opts) {
           json(req, res, 200, { ok: true, printed: true, already: false, id: id, kind: kind, ms: Date.now() - t0, t: tr });
           return;
         }
+        if (raw.device) {
+          logf('lan print not printed for ' + id + ':' + kind + ': ' + (raw.reason || 'the device did not take it'));
+          json(req, res, 200, { ok: false, printed: false, device: true, error: raw.reason || 'the printer did not take the slip', id: id, kind: kind, ms: Date.now() - t0, t: { receipt: tReceipt, print: raw.ms, mode: 'raw', rawBytes: raw.bytes, printer: raw.printer } });
+          return;
+        }
         logf('raw slip not used for ' + id + ':' + kind + ': ' + (raw.reason || 'unknown') + ' - printing the document instead');
         const p = await printHTML(r.html);
         const t = { receipt: tReceipt, print: p.ms, mode: p.mode || '', fallback: p.fallback || '', rawTried: raw.reason || '', docLen: p.docLen, createWindowMs: p.createWindowMs, renderMs: p.renderMs, printCallMs: p.printCallMs, net: p.net, loopMaxMs: p.loopMaxMs };
@@ -765,14 +864,44 @@ function start(opts) {
           } catch (e) {}
           const key = id ? id + ':' + (kind || 'bill') : '';
           const guard = process.env.CK_REQUIRE_PRINT_ID !== '0';
-          const go = (why) => { logf('print gate: allowing ' + (key || '(no id)') + (why ? ' - ' + why : '')); const wrapped = (ok, reason) => { if (ok && key && kind !== 'qr' && kind !== 'test') markPrinted(key); try { cb(ok, reason); } catch (e) {} }; try { return origPrint.call(wc, options, wrapped); } catch (e) { logf('print gate: printer call failed ' + ((e && e.message) || e)); try { cb(false, 'print failed'); } catch (e2) {} } };
+          const go = (why, targetId, targetKind) => {
+            const pid = String(targetId || '');
+            const pkind = String(targetKind || kind || '').toLowerCase();
+            const pkey = pid ? pid + ':' + (pkind || 'bill') : key;
+            logf('print gate: allowing ' + (pkey || '(no id)') + (why ? ' - ' + why : ''));
+            const fallback = () => {
+              const wrapped = (ok, reason) => { if (ok && pkey && pkind !== 'qr' && pkind !== 'test') markPrinted(pkey); try { cb(ok, reason); } catch (e) {} };
+              try { return origPrint.call(wc, options, wrapped); }
+              catch (e) { logf('print gate: printer call failed ' + ((e && e.message) || e)); try { cb(false, 'print failed'); } catch (e2) {} }
+            };
+            // window.print() is the only page-facing print API. Turn its bill/KOT
+            // request into ESC/POS here; Chromium's document print is only a fallback
+            // when raw printing cannot be completed.
+            if ((pkind === 'bill' || pkind === 'kot') && pid) {
+              Promise.resolve().then(async () => {
+                try {
+                  const job = await jobFor(pid, pkind);
+                  if (job) {
+                    job.kind = pkind;
+                    const raw = await printRaw(job);
+                    if (raw.ok) { markPrinted(pkey); logf('window.print raw ' + pkey + ' ' + raw.bytes + ' bytes in ' + raw.ms + ' ms'); try { cb(true); } catch (e) {} return; }
+                    if (raw.device) { logf('window.print not printed for ' + pkey + ': ' + (raw.reason || 'the device did not take it')); try { cb(false, raw.reason || 'the printer did not take the slip'); } catch (e) {} return; }
+                    logf('window.print raw unavailable for ' + pkey + ': ' + (raw.reason || 'unknown') + '; using document fallback');
+                  } else { logf('window.print has no receipt data for ' + pkey + '; using document fallback'); }
+                } catch (e) { logf('window.print raw attempt failed for ' + pkey + ': ' + ((e && e.message) || e)); }
+                fallback();
+              });
+              return;
+            }
+            return fallback();
+          };
           const refuse = (why) => { logf('print gate: refused ' + (key || '(no id)') + ' - ' + why); try { cb(false, why); } catch (e) {} };
           if (!guard) return go('guard off');
           // QR sheets and test prints never touch the bill marker.
           if (kind === 'qr' || kind === 'test') return go('kind ' + kind);
           if (kind === 'bill' || kind === 'kot') {
             if (key && printed[key]) { logf('print gate: skipped, already printed ' + key); try { cb(true); } catch (e) {} return; }
-            if (id) return go('');
+            if (id) return go('', id, kind || 'bill');
             // The counter's own Print bill (table bill, cart bar) builds its payload without
             // order ids, so the page sets no id there. Ask the page which bill is on screen
             // before deciding: refusing it means the counter prints nothing at all.
@@ -784,7 +913,7 @@ function start(opts) {
             if (derived) {
               const dkey = derived + ':' + (kind || 'bill');
               if (printed[dkey]) { logf('print gate: skipped, already printed ' + dkey + ' (id read from the counter screen)'); try { cb(true); } catch (e) {} return; }
-              return go('id read from the counter screen: ' + dkey);
+              return go('id read from the counter screen: ' + dkey, derived, kind || 'bill');
             }
             if (kind === 'kot') return go('an unidentified KOT is better printed than stopped');
             return go('no id on the counter screen - printing rather than losing the bill');
@@ -799,7 +928,7 @@ function start(opts) {
             if (derived) {
               const dkey = derived + ':bill';
               if (printed[dkey]) { logf('print gate: skipped, already printed ' + dkey + ' (id read from the counter screen)'); try { cb(true); } catch (e) {} return; }
-              return go('no kind, id read from the counter screen: ' + dkey);
+              return go('no kind, id read from the counter screen: ' + dkey, derived, 'bill');
             }
             return refuse('no kind and no id');
           }
@@ -825,8 +954,7 @@ function start(opts) {
       const base = { printBackground: true, preferCSSPageSize: true };
       const result = await new Promise((resolve) => {
         event.sender.print(Object.assign({}, base, { silent: true, deviceName: '' }), (ok, reason) => {
-          if (ok) return resolve({ ok: true });
-          event.sender.print(Object.assign({}, base, { silent: false }), (ok2, reason2) => resolve({ ok: !!ok2, fallback: true, reason: reason || reason2 }));
+          resolve(ok ? { ok: true } : { ok: false, reason: reason || 'printer refused the job' });
         });
       });
       currentPrintId = '';
