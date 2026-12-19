@@ -56,12 +56,12 @@ try {
   out.checkMs = Date.now() - t0;
 
   // With a bill open the shell must refuse the check, not queue it behind one.
-  await page.evaluate(() => { try { fetch('/ck/pos-state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ busy: true, why: 'test bill open' }) }); } catch (e) {} });
+  await page.evaluate(() => { try { fetch('http://127.0.0.1:41739/ck/pos-state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ busy: true, why: 'test bill open' }) }); } catch (e) {} });
   await sleep(1200);
   out.checkWhileBusy = await page.evaluate(async () => {
     try { return await window.ckUpdateCheck(); } catch (e) { return { threw: String((e && e.message) || e) }; }
   });
-  await page.evaluate(() => { try { fetch('/ck/pos-state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ busy: false, why: '' }) }); } catch (e) {} });
+  await page.evaluate(() => { try { fetch('http://127.0.0.1:41739/ck/pos-state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ busy: false, why: '' }) }); } catch (e) {} });
   await sleep(800);
 
   try { await Promise.race([app.close(), sleep(8000)]); } catch (e) {}
