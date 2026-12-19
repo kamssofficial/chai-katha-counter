@@ -1,0 +1,71 @@
+name: Video probe on Windows
+# Verification only: installs the candidate, maximises the counter window, reports the screen,
+# the window geometry, the real Settings labels and the menu, and records five seconds of the
+# desktop so the capture path is proved before any bill is made.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run id that holds the dist-new artifact'
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-new
+          path: dist-new
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install the candidate
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist-new -Filter '*.exe' | Select-Object -First 1).FullName
+          Start-Process -FilePath $setup -ArgumentList '/S' -Wait
+          $app = $null
+          for ($i = 0; $i -lt 45 -and -not $app; $i++) { Start-Sleep -Seconds 2; $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          if (-not $app) { Write-Host '::error title=VIDEOPROBE::no counter exe'; exit 1 }
+          "CK_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: ffmpeg
+        shell: pwsh
+        run: |
+          $v = $null
+          try { $v = (& ffmpeg -version 2>&1 | Select-Object -First 1) } catch {}
+          if (-not $v) { choco install ffmpeg -y --no-progress | Out-Host; $v = (& ffmpeg -version 2>&1 | Select-Object -First 1) }
+          Write-Host ("ffmpeg: " + $v)
+      - name: Screen
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host ("screen: " + $s.Width + "x" + $s.Height)
+      - name: Probe
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-video-profile
+          CK_WATCHDOG_MS: '420000'
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+          node probe.mjs
+          if (Test-Path probe.json) { Get-Content probe.json -Raw | Write-Host }
+      - name: Record five seconds of the desktop
+        shell: pwsh
+        run: |
+          Start-Process -FilePath ffmpeg -ArgumentList '-y','-f','gdigrab','-framerate','30','-i','desktop','-t','5','-c:v','libx264','-preset','veryfast','-pix_fmt','yuv420p','shot.mp4' -NoNewWindow -Wait
+          if (Test-Path shot.mp4) { Write-Host ("shot: " + (Get-Item shot.mp4).Length + " bytes") } else { Write-Host '::error title=VIDEOPROBE::gdigrab produced nothing' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-probe
+          path: |
+            shot.mp4
+            probe.json
