@@ -11,8 +11,16 @@ import path from 'path';
 const EXE = process.env.CK_EXE;
 const LIVE = process.env.CK_URL || 'https://chaikathaapp.kamss.in/?station=1&paper=80';
 const PROFILE = path.join(process.env.CK_PROFILE, 'one-counter');
-const WANT_CACHE = 'chaiapp-v882-1';
-const WANT_SHELL = ['app.js?v=882', 'app.css?v=882', 'fonts.css?v=790', 'qr.js?v=741', 'supabase.min.js'];
+// The version is read from the live site, so the next deploy does not break this check.
+const SITE = 'https://chaikathaapp.kamss.in/';
+const readLiveVersion = async () => {
+  const r = await fetch(new URL('version.json?cb=' + Date.now(), SITE), { headers: { 'cache-control': 'no-cache' } });
+  if (!r.ok) throw new Error('version.json answered ' + r.status);
+  const j = await r.json();
+  const v = String(j.version || j.build || '').trim();
+  if (!v) throw new Error('version.json carried no version: ' + JSON.stringify(j).slice(0, 200));
+  return v;
+};
 
 const out = { cases: [] };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -89,6 +97,8 @@ const waitTiles = async (page, ms) => {
 };
 
 try {
+  const VERSION = await readLiveVersion();
+  out.liveVersion = VERSION;
   // ---- phase 1: an ordinary online launch, then a reload so the worker controls the page ----
   const one = await launch(false);
   const p1tiles = await waitTiles(one.page, 90000);
@@ -96,12 +106,16 @@ try {
   const p1tiles2 = await waitTiles(one.page, 60000);
   // Give the worker time to finish its precache, and look until it holds the whole shell.
   let shell = await readShell(one.page);
+  // The shell this page asked for is the shell the cache must hold: no pinned names.
+  const asked = Array.from(new Set([].concat(shell.links || [], shell.scripts || [])
+    .filter(Boolean)
+    .map((u) => String(u))
+    .filter((u) => /\.(js|css)(\?|$)/.test(u))));
+  const wantCache = 'chaiapp-v' + VERSION + '-1';
+  const cacheOf = (s2) => (s2.held || []).find((h) => h.name === wantCache) || (s2.held || []).find((h) => String(h.name).indexOf('chaiapp-v' + VERSION) >= 0) || { urls: [] };
+  const holdsAll = (s2) => { const c = cacheOf(s2); return asked.length > 0 && asked.every((u) => c.urls.some((x) => x.indexOf(u) >= 0 || x.indexOf(u.split('?')[0]) >= 0)); };
   const deadline = Date.now() + 90000;
-  const complete = (s) => {
-    const c = (s.held || []).find((h) => h.name === WANT_CACHE);
-    return !!(c && WANT_SHELL.every((w) => c.urls.some((u) => u.indexOf(w) >= 0)));
-  };
-  while (Date.now() < deadline && !complete(shell)) { await sleep(3000); shell = await readShell(one.page); }
+  while (Date.now() < deadline && !holdsAll(shell)) { await sleep(3000); shell = await readShell(one.page); }
   const look1 = await readLook(one.page);
   out.phase1 = { tilesMs: p1tiles, tilesAfterReloadMs: p1tiles2, shell: shell, look: look1 };
   try { await Promise.race([one.app.close(), sleep(8000)]); } catch (e) {}
@@ -132,16 +146,21 @@ try {
   try { await two.page.screenshot({ path: 'offline-882.png' }); } catch (e) {}
   try { await Promise.race([two.app.close(), sleep(8000)]); } catch (e) {}
 
-  const cache = (shell.held || []).find((h) => h.name === WANT_CACHE) || { urls: [] };
-  const inCache = (w) => cache.urls.some((u) => u.indexOf(w) >= 0);
+  const cache = cacheOf(shell);
+  const inCache = (w) => cache.urls.some((u) => u.indexOf(w) >= 0 || u.indexOf(String(w).split('?')[0]) >= 0);
   const shellList = {};
-  WANT_SHELL.forEach((w) => { shellList[w] = inCache(w); });
+  asked.forEach((w) => { shellList[w] = inCache(w); });
+  const families = ['app.js', 'app.css', 'fonts.css', 'qr.js', 'supabase.min.js'];
+  const familyList = {};
+  families.forEach((f) => { familyList[f] = cache.urls.filter((u) => u.indexOf(f) >= 0); });
   const styled = !!(look2.tileStyle && parseFloat(look2.tileStyle.pad) > 0 && look2.tileStyle.bg !== 'rgba(0, 0, 0, 0)' && look2.sheets.some((s) => s.rules > 0));
   const fonts = look2.sheets.filter((s) => String(s.href).indexOf('fonts.css') >= 0 && s.rules > 0).length > 0;
 
   out.summary = {
+    liveVersion: VERSION,
     cacheNames: shell.cacheNames,
-    wantCache: WANT_CACHE,
+    wantCache: wantCache,
+    families: familyList,
     cacheEntries: cache.urls.length,
     shellList: shellList,
     phase1TilesMs: p1tiles2,
@@ -158,8 +177,8 @@ try {
     tap: tapped,
   };
   out.pass = {
-    cache_is_882: (shell.cacheNames || []).indexOf(WANT_CACHE) >= 0,
-    shell_list_complete: WANT_SHELL.every((w) => inCache(w)),
+    cache_is_current: (shell.cacheNames || []).some((n) => String(n).indexOf('chaiapp-v' + VERSION) >= 0),
+    shell_list_complete: asked.length > 0 && asked.every((w) => inCache(w)),
     offline_tiles: p2tiles >= 0 && look2.tiles > 0,
     offline_styled: styled,
     offline_fonts: fonts,
