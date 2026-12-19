@@ -30,13 +30,13 @@ jobs:
           $url = 'https://github.com/kamssofficial/chai-katha-counter/releases/download/v0.1.54/Chai-Katha-Counter-Setup-0.1.54.exe'
           $ok = $false
           for ($try = 1; $try -le 3 -and -not $ok; $try++) {
-            try { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile shell.exe -ErrorAction Stop } catch { Write-Host "download try $try: $($_.Exception.Message)" }
+            try { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile shell.exe -ErrorAction Stop } catch { Write-Host "download try ${try}: $($_.Exception.Message)" }
             if ((Test-Path shell.exe) -and ((Get-Item shell.exe).Length -gt 50000000)) { $ok = $true } else { Start-Sleep -Seconds 5 }
           }
           if (-not $ok) { Write-Host '::error title=PREVIEWPRINT::the shell installer did not download'; exit 1 }
           $app = $null
           for ($try = 1; $try -le 3 -and -not $app; $try++) {
-            try { Start-Process -FilePath (Resolve-Path shell.exe).Path -ArgumentList '/S' -Wait -ErrorAction Stop } catch { Write-Host "install try $try: $($_.Exception.Message)" }
+            try { Start-Process -FilePath (Resolve-Path shell.exe).Path -ArgumentList '/S' -Wait -ErrorAction Stop } catch { Write-Host "install try ${try}: $($_.Exception.Message)" }
             for ($i = 0; $i -lt 45; $i++) {
               Start-Sleep -Seconds 2
               $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
