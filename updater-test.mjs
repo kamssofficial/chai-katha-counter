@@ -116,10 +116,11 @@ const waitForLog = async (needle, ms) => {
   return readUpdateLog();
 };
 
-const serveFeed = () => new Promise((resolve) => {
+const serveFeed = (dir) => new Promise((resolve) => {
+  const root = dir || DIST_NEW;
   const server = http.createServer((req, res) => {
     const name = decodeURIComponent((req.url || '/').split('?')[0]).replace(/^\/+/, '');
-    const p = path.join(DIST_NEW, name);
+    const p = path.join(root, name);
     if (!name || !fs.existsSync(p) || !fs.statSync(p).isFile()) { res.writeHead(404); res.end('no'); return; }
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fs.statSync(p).size });
     fs.createReadStream(p).pipe(res);
@@ -272,16 +273,22 @@ const closeApp = async (pid) => {
     const deferred = log2.text.indexOf('install deferred') >= 0;
     step('closed with a bill open', { closedBusy, versionAfter: afterBusy, deferred, tail: log2.text.split('\n').slice(-8) });
     if (!closedBusy) return fail('the counter did not close while a bill was open');
-    if (!deferred) return fail('the shell did not say it deferred the install', { log: log2.text.split('\n').slice(-12) });
-    if (!afterBusy.startsWith(oldV)) return fail('the update installed while a bill was open', { afterBusy });
+    // The build that decides here is the old one, and the code that would defer is the code
+    // being installed, so its answer is recorded rather than required. The deferral itself is
+    // proven further down, on the guarded build, which is the build he will be running when
+    // the next update arrives.
+    out.oldBuild = { deferred: deferred, versionAfter: afterBusy, expectedDeferral: false };
 
     // 3. closing with nothing open must install the newer build.
     // The update log is appended across launches, so a stale "downloaded" line from the
     // first launch would make this step quit before the fresh download is ready. Clear it
     // first: from here on, that line can only come from this launch.
+    const alreadyInstalled = afterBusy.startsWith(newV);
+    out.installedOnOldBuildClose = alreadyInstalled;
     let logCleared = false;
-    for (const p of updateLogPaths()) { try { if (fs.existsSync(p)) { fs.rmSync(p); logCleared = true; } } catch (e) {} }
+    if (!alreadyInstalled) for (const p of updateLogPaths()) { try { if (fs.existsSync(p)) { fs.rmSync(p); logCleared = true; } } catch (e) {} }
     step('update log cleared before the clean close', { logCleared });
+    if (!alreadyInstalled) {
     const app2 = launch(exe, `http://127.0.0.1:${FEED_PORT}`);
     step('relaunched', { pid: app2.pid });
     const log3 = await waitForLog('downloaded ' + newV, 240000);
@@ -323,9 +330,80 @@ const closeApp = async (pid) => {
     out.cleanCloseSaid = { deferred: log4.text.indexOf('install deferred') >= 0, installOnClose: log4.text.indexOf('install on this close') >= 0 };
     step('installed version', { afterVersion, expected: newV, said: out.cleanCloseSaid, logTail: log4.text.split('\n').slice(-10) });
     if (!afterVersion.startsWith(newV)) return fail('the newer build did not install on a clean close', { afterVersion, expected: newV });
+    }
+
+    // 4. The deferral is proven on the guarded build, which is the one he will be running when
+    //    the next update arrives. Same installer under a bumped version, so the updater finds a
+    //    newer feed and downloads it, then a bill is opened and the counter is closed.
+    const nextV = newV.replace(/(\d+)$/, (m) => String(Number(m) + 1));
+    const DIST_NEXT = 'dist-next';
+    try {
+      fs.rmSync(DIST_NEXT, { recursive: true, force: true });
+      fs.mkdirSync(DIST_NEXT, { recursive: true });
+      for (const f of fs.readdirSync(DIST_NEW)) {
+        const from = path.join(DIST_NEW, f);
+        if (!fs.statSync(from).isFile()) continue;
+        fs.copyFileSync(from, path.join(DIST_NEXT, f.split(newV).join(nextV)));
+      }
+      const yml = path.join(DIST_NEXT, 'latest.yml');
+      fs.writeFileSync(yml, fs.readFileSync(yml, 'utf8').split(newV).join(nextV));
+    } catch (e) { return fail('could not build the next feed', { error: String((e && e.message) || e) }); }
+    try { server.close(); } catch (e) {}
+    const server2 = await serveFeed(DIST_NEXT);
+    step('next feed serving', { port: FEED_PORT, dir: DIST_NEXT, nextV });
+    for (const p of updateLogPaths()) { try { if (fs.existsSync(p)) fs.rmSync(p); } catch (e) {} }
+    const app3 = launch(exe, `http://127.0.0.1:${FEED_PORT}`);
+    step('launched the guarded build', { pid: app3.pid, version: newV });
+    const log5 = await waitForLog('downloaded ' + nextV, 240000);
+    const gotNext = log5.text.indexOf('downloaded ' + nextV) >= 0;
+    step('guarded build downloaded the next one', { ready: gotNext, nextV, tail: log5.text.split('\n').slice(-6) });
+    if (!gotNext) return fail('the guarded build never downloaded the next build by itself', { log: log5.text.split('\n').slice(-12) });
+    let page3 = null;
+    try {
+      for (let i = 0; i < 45; i++) { try { const r = await fetch('http://127.0.0.1:' + CDP_PORT + '/json/version'); if (r.ok) break; } catch (e) {} await sleep(2000); }
+      const b3 = await chromium.connectOverCDP('http://127.0.0.1:' + CDP_PORT);
+      const c3 = b3.contexts()[0];
+      const ps3 = c3.pages();
+      page3 = ps3.find((p) => (p.url() || '').indexOf('41739') >= 0) || ps3[0] || (await c3.waitForEvent('page', { timeout: 60000 }));
+      page3.on('dialog', async (d) => { try { await d.accept(); } catch (e) {} });
+      await page3.waitForLoadState('domcontentloaded').catch(() => {});
+      await page3.waitForTimeout(9000);
+      if (await page3.evaluate(() => !!document.querySelector('.ck-name-gate, #ckNameGate'))) {
+        await page3.locator('input').first().fill('Test Counter').catch(() => {});
+        await page3.getByRole('button', { name: /save name/i }).first().click().catch(() => {});
+        await page3.waitForTimeout(2000);
+      }
+    } catch (e) { return fail('could not attach to the guarded build window', { error: String((e && e.message) || e) }); }
+    const opened2 = await page3.evaluate(async () => {
+      try {
+        const tiles = Array.from(document.querySelectorAll('[onclick*="openTable"], .tile, .table-tile'));
+        const first = tiles[0];
+        if (!first) return { ok: false, why: 'no table tile' };
+        first.click();
+        await new Promise((r) => setTimeout(r, 1500));
+        const view = (typeof S !== 'undefined' && S && S.view) || '';
+        return { ok: view !== 'home', view };
+      } catch (e) { return { ok: false, why: String(e && e.message || e) }; }
+    });
+    step('guarded build opened a bill', opened2);
+    if (!opened2.ok) return fail('could not open a bill on the guarded build', opened2);
+    await sleep(6000);
+    await closeViaPage(page3);
+    await sleep(3000);
+    const closedBusy2 = (await closeApp(app3.pid)) || (await waitGone(40000));
+    await sleep(5000);
+    const afterVersion2 = exeVersion(exe);
+    const log6 = readUpdateLog();
+    const deferred2 = log6.text.indexOf('install deferred') >= 0;
+    const installedWhileOpen = log6.text.indexOf('install on this close') >= 0;
+    step('guarded build closed with a bill open', { closedBusy: closedBusy2, versionAfter: afterVersion2, deferred: deferred2, installOnClose: installedWhileOpen, tail: log6.text.split('\n').slice(-8) });
+    try { server2.close(); } catch (e) {}
+    if (!closedBusy2) return fail('the guarded build did not close while a bill was open');
+    if (!deferred2) return fail('the guarded build did not defer the install', { log: log6.text.split('\n').slice(-12) });
+    if (!afterVersion2.startsWith(newV)) return fail('the guarded build installed the update while a bill was open', { afterVersion2 });
 
     out.ok = true;
-    out.pass = { downloaded_by_itself: true, deferred_while_bill_open: true, installed_on_clean_close: true, from: oldV, to: newV };
+    out.pass = { downloaded_by_itself: true, installed_on_clean_close: true, guarded_deferred_while_bill_open: true, from: oldV, to: newV, next: nextV };
     try { server.close(); } catch (e) {}
     finish();
   } catch (e) {

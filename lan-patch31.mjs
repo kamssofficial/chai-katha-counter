@@ -118,8 +118,13 @@ const bridge = "  out.bridge = await page.evaluate(() => ({ shellPrint: window._
 must(test.includes(bridge), 'patch30 bridge measurement anchor is missing');
 test = test.replace(bridge, "  out.bridge = await page.evaluate(() => ({ shellPrint: window.__ckPrintIsShell === true, printType: typeof window.print, printResultWaiter: window.__ckDoPrintWaiter === true, stats: typeof window.__ckDocStats }));");
 const pass = "    bridge_installed: out.bridge && out.bridge.shellPrint === true && out.bridge.printType === 'function',";
-must(test.includes(pass), 'patch30 bridge verdict anchor is missing');
-test = test.replace(pass, "    bridge_installed: out.bridge && out.bridge.shellPrint === true && out.bridge.printType === 'function',\n    print_result_waiter_installed: out.bridge && out.bridge.printResultWaiter === true,");
+if (test.includes(pass)) {
+  test = test.replace(pass, "    bridge_installed: out.bridge && out.bridge.shellPrint === true && out.bridge.printType === 'function',\n    print_result_waiter_installed: out.bridge && out.bridge.printResultWaiter === true,");
+} else if (!test.includes('print_result_waiter_installed')) {
+  // The page-print verdict moved to the slip check; the waiter is recorded beside it.
+  must(test.includes('    live_page_prints_raw:'), 'the page-print verdict line is not where expected');
+  test = test.replace('    live_page_prints_raw:', "    print_result_waiter_installed: out.bridge && out.bridge.printResultWaiter === true,\n    live_page_prints_raw:");
+}
 write('lan-test16.mjs', test);
 
 console.log('lan-patch31: shell print reports real IPC result; failed print stays failed and never opens a dialog');

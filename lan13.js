@@ -456,6 +456,9 @@ function start(opts) {
   };
 
   const rawStart = () => {
+    /* CK_RAW_HELPER=off is a test hook: the helper cannot start, the printer is fine.
+       It exists so the document fallback can be proven to put paper out on its own. */
+    if (String(process.env.CK_RAW_HELPER || '').toLowerCase() === 'off') return Promise.resolve(false);
     if (rawProc && rawWarm) return Promise.resolve(true);
     if (rawStarting) return rawStarting;
     rawStarting = new Promise((resolve) => {

@@ -258,10 +258,36 @@ try {
     await new Promise((r) => setTimeout(r, 300));
     chgQty('m1', 1);
     if (!(typeof cartItems === 'function' && cartItems().length)) return { err: 'the cart is empty, nothing was saved' };
-    const r = await saveBillAndPrint();
-    return { resp: JSON.stringify(r === undefined ? null : r).slice(0, 200) };
+    let r, thrown = '';
+    try { r = await saveBillAndPrint(); } catch (e) { thrown = String((e && e.message) || e); }
+    await new Promise((res) => setTimeout(res, 1200));
+    let status = '', id = '';
+    try {
+      const os = (typeof S !== 'undefined' && S && S.orders) || [];
+      const last = os[os.length - 1] || {};
+      id = String(last.id || ''); status = String(last.status || '');
+    } catch (e) {}
+    return { resp: JSON.stringify(r === undefined ? null : r).slice(0, 200), thrown: thrown.slice(0, 160), status, id };
   });
   try { await Promise.race([two.app.close(), sleep(8000)]); } catch (e) {}
+
+  // ---- pass 3: the raw helper cannot start while the printer itself is fine -----
+  // The document fallback exists for exactly this: no raw path, but paper still has to
+  // come out. It is proven by bytes on the printer port, not by the call returning.
+  const three = await launch('raw3', { CK_RAW_HELPER: 'off' });
+  const page3 = three.page;
+  out.ping3 = await waitLan(page3);
+  out.seeded3 = await seedShop(page3);
+  const helperOff = await runFlow(page3, 'bill-helper-off', 'bill', async () => {
+    openTable('D1');
+    await new Promise((r) => setTimeout(r, 300));
+    chgQty('m1', 1);
+    if (!(typeof cartItems === 'function' && cartItems().length)) return { err: 'the cart is empty, nothing was saved' };
+    let r, thrown = '';
+    try { r = await saveBillAndPrint(); } catch (e) { thrown = String((e && e.message) || e); }
+    return { resp: JSON.stringify(r === undefined ? null : r).slice(0, 200), thrown: thrown.slice(0, 160) };
+  });
+  try { await Promise.race([three.app.close(), sleep(8000)]); } catch (e) {}
 
   const get = (label) => out.cases.find((c) => c.label === label) || {};
   const bill = get('bill');
@@ -296,12 +322,17 @@ try {
     lanMode: lan.mode, lanBytes: lan.rawBytes, lanEndToEndMs: lan.ms, lanPrintMs: lan.printMs,
     warmWorstMs: warmMs,
     fallbackMode: fb.mode, fallbackEndToEndMs: fb.ms, fallbackPaper: fb.port && fb.port.size, fallbackPdf: fb.port && fb.port.pdf,
+    helperOffMode: helperOff.mode, helperOffPaper: helperOff.port && helperOff.port.size, helperOffPdf: helperOff.port && helperOff.port.pdf,
+    pageOrigin: out.origin,
     paperWidthDots: out.paperWidth,
     billSlipDate: billDate ? new Date(billDate).toISOString() : 'unreadable',
     billZeroMoney: zeroMoney,
   };
   out.pass = {
-    bridge_installed: out.bridge && out.bridge.ckPrintDoc === 'function',
+    // The bridge check is about the slip that arrives from the page under test: raw bytes
+    // built by the shell for the page's own print request. It fails, never skips, when the
+    // page cannot reach the shell - and when CK_EXPECT_ORIGIN is set it must be that page.
+    live_page_prints_raw: bill.mode === 'raw' && bill.rawBytes > 0 && (!process.env.CK_EXPECT_ORIGIN || String(out.origin || '').indexOf(process.env.CK_EXPECT_ORIGIN) >= 0),
     bill_printed_raw: bill.mode === 'raw' && bill.rawBytes > 0,
     kot_printed_raw: kot.mode === 'raw' && kot.rawBytes > 0,
     counter_bill_raw: counter.mode === 'raw' && counter.rawBytes > 0,
@@ -322,7 +353,10 @@ try {
     lan_end_to_end_under_600ms: lan.ms > 0 && lan.ms < 600,
     page_prints_under_1000ms: kot.ms > 0 && kot.ms < 1000 && counter.ms > 0 && counter.ms < 1000,
     no_empty_slip: slips.every((c) => (c.slip && c.slip.size > 0)),
-    fallback_prints_a_bill: fb.mode !== 'raw' && ((fb.port && fb.port.size > 5000) || (fb.port && fb.port.pdf)),
+    // A printer that does not exist must not print a bill: no paper, and the bill stays open.
+    missing_printer_refuses: fb.mode === 'raw' && !(fb.port && (fb.port.size > 5000 || fb.port.pdf)) && !!(fb.pageResp && fb.pageResp.status && fb.pageResp.status !== 'billed'),
+    // The raw helper gone with the printer present: the document path must still put paper out.
+    helper_unavailable_prints: helperOff.mode !== 'raw' && !!((helperOff.port && helperOff.port.size > 5000) || (helperOff.port && helperOff.port.pdf)),
   };
   emit();
 } catch (e) {
