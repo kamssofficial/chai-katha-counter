@@ -1,61 +1,34 @@
-// 0.1.55: the shell's own server has to be running even though the page comes from the site.
-//
-// lan-patch26 put the page back on the live site, which stopped the shell from starting the little
-// server it used to start because it used to serve the page itself. The page still posts to that
-// server on 127.0.0.1:41739 - the receipt document, and whether a bill is open every few seconds.
-// With the server down those posts fail with "Failed to fetch", the shell never learns a bill is
-// open, and an update could install over one. That is what the Settings gate caught, and what the
-// update round-trip test caught at the same time.
-//
-// So: start the server at launch, keep one instance of it, and let the offline fallback reuse the
-// same one instead of starting a second.
+// 0.1.58: keep the loopback bridge server running for the packaged page and live refreshes.
 // Run after lan-patch24..27.
 import fs from 'fs';
-
 const read = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
 const write = (p, s) => fs.writeFileSync(p, s);
-const must = (cond, msg) => { if (!cond) throw new Error(msg); };
-
+const must = (v, m) => { if (!v) throw new Error(m); };
 let main = read('main.js');
-
-// ---- 1. one server, remembered ------------------------------------------------
 const uses = (main.match(/await ckServeSite\(\)/g) || []).length;
-must(uses === 1, 'expected exactly one ckServeSite call, found ' + uses);
+must(uses === 1, 'expected one startup ckServeSite call, found ' + uses);
 main = main.split('await ckServeSite()').join('await ckShellServer()');
-
 const fnAnchor = 'function ckServeSite() {';
 must(main.includes(fnAnchor), 'ckServeSite is not where it was');
-must(!main.includes('__ckShellOrigin'), 'the shell server is already memoised');
+must(!main.includes('__ckShellOrigin'), 'shell server is already memoised');
 main = main.replace(fnAnchor, [
   "let __ckShellOrigin = '';",
-  '// 0.1.55: the page posts to this server from whatever address it is loaded from, so it has to',
-  '// be running for the whole session and there must only ever be one of it.',
   'const ckShellServer = async () => {',
   '  if (__ckShellOrigin) return __ckShellOrigin;',
   '  __ckShellOrigin = await ckServeSite();',
   '  return __ckShellOrigin;',
   '};',
   '',
-  fnAnchor,
+  fnAnchor
 ].join('\n'));
-
-// ---- 2. start it at launch, whether or not the page is local ------------------
-const live = "ckDiag('counter page is the live site: ' + APP_URL);";
-must(main.includes(live), 'the live-page line is not where it was');
-main = main.replace(live, [
-  live,
-  '      // 0.1.55: the page posts its receipt document and its "a bill is open" state to this',
-  '      // server on loopback. It has to be up even though the page itself comes from the site;',
-  '      // without it those posts have nowhere to go and the shell never sees an open bill.',
+const anchor = "ckDiag('counter page is the packaged page: ' + APP_URL + ' version=' + ckSiteVersion);";
+must(main.includes(anchor), 'packaged-first startup marker missing');
+main = main.replace(anchor, [
+  anchor,
   "      try { ckDiag('shell server for the page: ' + (await ckShellServer())); }",
-  "      catch (e) { ckDiag('shell server failed: ' + ((e && e.message) || e)); }",
+  "      catch (e) { ckDiag('shell server failed: ' + ((e && e.message) || e)); }"
 ].join('\n'));
-
-// ---- 3. prove it ---------------------------------------------------------------
-must(main.includes("ckDiag('shell server for the page: '"), 'the startup call did not apply');
-const left = (main.match(/await ckServeSite\(\)/g) || []).length;
-must(left === 1 && main.includes('__ckShellOrigin = await ckServeSite();'), 'a direct ckServeSite call is left outside the memo');
-must(main.includes('const ckShellServer = async () => {'), 'the memo did not apply');
-
+must(main.includes("ckDiag('shell server for the page: '"), 'shell server is not started at launch');
+must((main.match(/await ckServeSite\(\)/g) || []).length === 1, 'unexpected direct server start remains');
 write('main.js', main);
-console.log('lan-patch28: the shell server starts at launch and the page can post to it again');
+console.log('lan-patch28: one persistent loopback server starts with the packaged page');
