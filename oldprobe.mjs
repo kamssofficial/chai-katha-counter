@@ -34,7 +34,7 @@ try {
     try {
       const c = new AbortController();
       const t = setTimeout(() => c.abort(), 4000);
-      const r = await fetch('http://127.0.0.1:41739/ck/ping', { signal: c.signal });
+      const r = await fetch('http://127.0.0.1:41739/', { signal: c.signal });
       clearTimeout(t);
       shell = 'answered ' + r.status;
     } catch (e) { shell = 'no answer: ' + String((e && e.message) || e); }
