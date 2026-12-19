@@ -88,6 +88,7 @@ try {
     check: out.check,
     checkMs: out.checkMs,
     checkWhileBusy: out.checkWhileBusy,
+    busySeen: out.busySeen || '',
   };
   out.pass = {
     bridge_exposes_check: out.bridge.check === 'function',
