@@ -1,0 +1,208 @@
+{
+ "source": "https://chaikatha.kamss.in/menu (public price list)",
+ "note": "His real item names and prices. Orders are never fetched: the network is blocked and the order set starts empty.",
+ "settings": {
+  "shopName": "Chai Katha",
+  "shopCode": "DEMO",
+  "waiters": [
+   "Waiter 1"
+  ],
+  "indoorTables": 15,
+  "outdoorTables": 10,
+  "gstPct": 0
+ },
+ "menu": [
+  {
+   "id": "k1",
+   "name": "Sulaimani",
+   "price": 10,
+   "cat": "Chai"
+  },
+  {
+   "id": "k2",
+   "name": "Kadak Chai",
+   "price": 15,
+   "cat": "Chai"
+  },
+  {
+   "id": "k3",
+   "name": "Lime Tea Mint",
+   "price": 15,
+   "cat": "Chai"
+  },
+  {
+   "id": "k4",
+   "name": "Black Tea Ginger",
+   "price": 20,
+   "cat": "Chai"
+  },
+  {
+   "id": "k5",
+   "name": "Ginger Lime Tea",
+   "price": 20,
+   "cat": "Chai"
+  },
+  {
+   "id": "k6",
+   "name": "Zafran Tea",
+   "price": 60,
+   "cat": "Chai"
+  },
+  {
+   "id": "k7",
+   "name": "Coffee",
+   "price": 30,
+   "cat": "Coffee"
+  },
+  {
+   "id": "k8",
+   "name": "Black Coffee",
+   "price": 25,
+   "cat": "Coffee"
+  },
+  {
+   "id": "k9",
+   "name": "Horlicks",
+   "price": 30,
+   "cat": "Coffee"
+  },
+  {
+   "id": "k10",
+   "name": "Boost",
+   "price": 30,
+   "cat": "Coffee"
+  },
+  {
+   "id": "k11",
+   "name": "Hot Chocolate",
+   "price": 30,
+   "cat": "Coffee"
+  },
+  {
+   "id": "k12",
+   "name": "Badam Milk",
+   "price": 30,
+   "cat": "Coffee"
+  },
+  {
+   "id": "k13",
+   "name": "Lassi",
+   "price": 60,
+   "cat": "Shakes"
+  },
+  {
+   "id": "k14",
+   "name": "Mango lassi",
+   "price": 60,
+   "cat": "Shakes"
+  },
+  {
+   "id": "k15",
+   "name": "Oreo Shake",
+   "price": 70,
+   "cat": "Shakes"
+  },
+  {
+   "id": "k16",
+   "name": "Chikoo Shake",
+   "price": 70,
+   "cat": "Shakes"
+  },
+  {
+   "id": "k17",
+   "name": "Avocado Shake",
+   "price": 100,
+   "cat": "Shakes"
+  },
+  {
+   "id": "k18",
+   "name": "Dry Fruits Shake",
+   "price": 100,
+   "cat": "Shakes"
+  },
+  {
+   "id": "k19",
+   "name": "Tender Cashew Shake",
+   "price": 100,
+   "cat": "Shakes"
+  },
+  {
+   "id": "k20",
+   "name": "Cashew Dates Shake",
+   "price": 100,
+   "cat": "Shakes"
+  },
+  {
+   "id": "k21",
+   "name": "Bhel Puri",
+   "price": 60,
+   "cat": "Chaat"
+  },
+  {
+   "id": "k22",
+   "name": "Peri Peri Momos",
+   "price": 100,
+   "cat": "Snacks"
+  },
+  {
+   "id": "k23",
+   "name": "Chicken Cheese Bolls",
+   "price": 120,
+   "cat": "Snacks"
+  },
+  {
+   "id": "k24",
+   "name": "Chicken Sandwich",
+   "price": 80,
+   "cat": "Snacks"
+  },
+  {
+   "id": "k25",
+   "name": "Zinger Club Sandwich",
+   "price": 130,
+   "cat": "Snacks"
+  },
+  {
+   "id": "k26",
+   "name": "Double Cheese Chicken Burger",
+   "price": 110,
+   "cat": "Snacks"
+  },
+  {
+   "id": "k27",
+   "name": "Chicken Noodles",
+   "price": 160,
+   "cat": "Snacks"
+  },
+  {
+   "id": "k28",
+   "name": "Butter Chicken",
+   "price": 150,
+   "cat": "Meals"
+  },
+  {
+   "id": "k29",
+   "name": "Scoop Ice cream",
+   "price": 30,
+   "cat": "Desserts"
+  },
+  {
+   "id": "k30",
+   "name": "Fresh Lime Juice",
+   "price": 30,
+   "cat": "Drinks"
+  },
+  {
+   "id": "k31",
+   "name": "Soda Lime",
+   "price": 30,
+   "cat": "Drinks"
+  },
+  {
+   "id": "k32",
+   "name": "Spicy Soda Lime",
+   "price": 40,
+   "cat": "Drinks"
+  }
+ ]
+}
