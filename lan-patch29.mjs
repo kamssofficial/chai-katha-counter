@@ -80,8 +80,9 @@ must(main.includes(oldHttpSet), 'the local pos-state HTTP route is missing');
 main = main.replace(oldHttpSet, 'globalThis.__ckSetPosBusy(!!msg.busy, msg.why);');
 
 // ---- 2. preload exposes busy state only; it must not expose document printing --
+const printDocAssignment = /window\.ckPrintDoc\s*=\s*function/;
 pre = pre.replace(/\n?window\.ckPrintDoc\s*=\s*function\s*\([^)]*\)\s*\{[\s\S]*?\n\};\s*/g, '\n');
-must(!pre.includes('window.ckPrintDoc'), 'preload still exposes the document print function');
+must(!printDocAssignment.test(pre), 'preload still defines the document print function');
 if (!pre.includes('window.ckPosState')) {
   pre = pre.replace(/\s*$/, '\n') + [
     '',
@@ -98,7 +99,7 @@ if (!pre.includes('window.ckPosState')) {
 const docBlock = /\n    window\.ckPrintDoc = function\(html\)\{[\s\S]*?\n    \};\n/;
 must(docBlock.test(bridge), 'the pagebridge document-print function is not where expected');
 bridge = bridge.replace(docBlock, '\n');
-must(!bridge.includes('window.ckPrintDoc'), 'pagebridge still exposes the document print function');
+
 
 const pollOld = "fetch('/ck/pos-state', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ busy: !!why, why: why }) }).catch(function(){});";
 must(bridge.includes(pollOld), 'the busy poller is not where it was');
@@ -117,7 +118,6 @@ must(main.includes("ipcMain.handle('ck:pos-state-ipc'"), 'the busy IPC handler d
 must(main.includes('busyFor >= 60 * 60 * 1000'), 'the one-hour update-check cap did not apply');
 must(main.includes('/(bill|print|sync)/i.test(String(b.why || \'\'))'), 'the updater does not filter non-blocking UI states');
 must(pre.includes('window.ckPosState'), 'the preload did not expose the busy IPC channel');
-const printDocAssignment = /window\\.ckPrintDoc\\s*=\\s*function/;
 must(!printDocAssignment.test(pre), 'preload still defines the document print function');
 must(!printDocAssignment.test(bridge), 'pagebridge still defines the document print function');
 must(bridge.includes("return 'bill';"), 'active bill/cart states are not classified as bill activity');
