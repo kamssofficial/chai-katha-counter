@@ -65,7 +65,7 @@ const slipLinesFor = (id) => {
     const found = [];
     for (const l of lines) {
       if (l.indexOf('window.print raw ') >= 0 && l.indexOf(id + ':bill') >= 0) {
-        const m = l.match(/raw (\d+) bytes/);
+        const m = l.match(/:bill (\d+) bytes/) || l.match(/raw (\d+) bytes/);
         found.push({ line: l.slice(0, 240), bytes: m ? Number(m[1]) : 0 });
       }
     }
