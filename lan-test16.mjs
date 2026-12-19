@@ -200,7 +200,7 @@ try {
     const cart = (typeof cartItems === 'function' ? cartItems() : []).map((i) => ({ id: i.id, qty: i.qty }));
     if (!cart.length) return { err: 'the cart is empty, nothing was saved' };
     const r = await saveBillAndPrint();
-    return { cart: cart, resp: JSON.stringify(r).slice(0, 200), orders: (S.orders || []).length };
+    return { cart: cart, resp: JSON.stringify(r === undefined ? null : r).slice(0, 200), orders: (S.orders || []).length };
   });
 
   // 2. table D2: one tea, sent to the kitchen, which prints the KOT
@@ -212,7 +212,7 @@ try {
     const cart = (typeof cartItems === 'function' ? cartItems() : []).map((i) => ({ id: i.id, qty: i.qty }));
     if (!cart.length) return { err: 'the cart is empty, nothing was sent' };
     const r = await saveOrderOnly();
-    return { cart: cart, resp: JSON.stringify(r).slice(0, 200), orders: (S.orders || []).length };
+    return { cart: cart, resp: JSON.stringify(r === undefined ? null : r).slice(0, 200), orders: (S.orders || []).length };
   });
 
   // 3. table D3: one tea, bill saved, then the counter's own Print bill button
@@ -230,7 +230,7 @@ try {
   const d3id = (d3.pageResp && d3.pageResp.order) || '';
   await runFlow(page, 'counter-bill', 'bill', async () => {
     const r = await printTableBill('D3');
-    return { resp: JSON.stringify(r).slice(0, 200) };
+    return { resp: JSON.stringify(r === undefined ? null : r).slice(0, 200) };
   });
 
   // 4. the same D3 bill over the LAN endpoint, the way a tablet at the counter asks for it
@@ -254,7 +254,7 @@ try {
     chgQty('m1', 1);
     if (!(typeof cartItems === 'function' && cartItems().length)) return { err: 'the cart is empty, nothing was saved' };
     const r = await saveBillAndPrint();
-    return { resp: JSON.stringify(r).slice(0, 200) };
+    return { resp: JSON.stringify(r === undefined ? null : r).slice(0, 200) };
   });
   try { await Promise.race([two.app.close(), sleep(8000)]); } catch (e) {}
 
