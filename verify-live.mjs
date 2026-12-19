@@ -79,7 +79,12 @@ const docLinesFor = (id) => {
     const lines = fs.readFileSync(p, 'utf8').split(/\r?\n/);
     const found = [];
     for (const l of lines) {
+      /* The shell's own word for that order id, in either form it writes: the document route
+         says "print doc printed <id>:bill", and the print gate says "window.print raw
+         unavailable for <id>:bill ... using document fallback". Run #52 showed the gate's form
+         on this path, so both count. */
       if (l.indexOf('print doc printed ' + id + ':bill') >= 0) found.push(l.slice(0, 240));
+      else if (l.indexOf('window.print raw unavailable for ' + id + ':bill') >= 0) found.push(l.slice(0, 240));
     }
     return found;
   } catch (e) { return []; }
