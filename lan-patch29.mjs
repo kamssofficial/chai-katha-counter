@@ -25,6 +25,22 @@ let bridge = read('pagebridge.js');
 const handlerAnchor = "  ipcMain.handle('ck:update-now', (event) => ckInstallNow(event));";
 must(main.includes(handlerAnchor), 'the update-now handler is not where it was');
 must(!main.includes('ck:pos-state-ipc'), 'the pos-state IPC handler is already there');
+must(!main.includes("ipcMain.handle('ck:print-doc'"), 'the receipt IPC handler is already there');
+const printHandler = [
+  "  ipcMain.handle('ck:print-doc', async (event, html) => {",
+  "    if (!fromMain(event)) return { ok: false, reason: 'not allowed' };",
+  "    if (typeof html !== 'string' || !html.trim() || html.length > 4000000) return { ok: false, reason: 'invalid receipt document' };",
+  "    const doc = new BrowserWindow({ show: false, width: 400, height: 800, webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false } });",
+  "    ckPrintInFlight++;",
+  "    try {",
+  "      await doc.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));",
+  "      const printed = await new Promise((resolve) => doc.webContents.print({ silent: true, printBackground: true, deviceName: '' }, (ok, reason) => resolve({ ok: !!ok, reason: reason || '' })));",
+  "      return printed.ok ? { ok: true } : { ok: false, reason: printed.reason || 'silent receipt print failed' };",
+  "    } catch (e) { return { ok: false, reason: String((e && e.message) || e) }; }",
+  "    finally { ckPrintInFlight = Math.max(0, ckPrintInFlight - 1); try { if (!doc.isDestroyed()) doc.destroy(); } catch (e) {} }",
+  "  });",
+].join('\\n');
+main = main.replace(handlerAnchor, handlerAnchor + '\\n' + printHandler);
 main = main.replace(handlerAnchor, handlerAnchor + '\n' + [
   '  // 0.1.55: the page cannot reach the loopback server - its own Content Security Policy forbids',
   '  // it - so the open-bill state comes through the preload instead. Same shape as the HTTP route.',
@@ -72,6 +88,7 @@ bridge = bridge.replace(docOld, [
 
 // ---- 4. prove it ---------------------------------------------------------------
 must(main.includes("ipcMain.handle('ck:pos-state-ipc'"), 'the IPC handler did not apply');
+must(main.includes("ipcMain.handle('ck:print-doc'"), 'the receipt IPC handler did not apply');
 must(pre.includes('window.ckPosState'), 'the preload did not get the channel');
 must(bridge.includes('window.ckPosState(!!why, why)'), 'the poller does not use the channel');
 must(bridge.includes('var __ckIpcDoc = window.ckPrintDoc;'), 'the print bridge does not keep the preload path');
