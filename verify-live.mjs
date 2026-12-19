@@ -28,6 +28,14 @@ try {
 
   const seen = await page.evaluate(async () => {
     const txt = document.body ? document.body.innerText : '';
+    let shellServer = '';
+    try {
+      const c = new AbortController();
+      const t = setTimeout(() => c.abort(), 4000);
+      const r = await fetch('http://127.0.0.1:41739/ck/ping', { signal: c.signal });
+      clearTimeout(t);
+      shellServer = 'answered ' + r.status;
+    } catch (e) { shellServer = 'no answer: ' + String((e && e.message) || e); }
     let served = '';
     try {
       const r = await fetch('/version.json?cb=' + Date.now(), { cache: 'no-store' });
@@ -42,6 +50,7 @@ try {
       tables: (txt.match(/^D\d+$/gm) || []).length,
       online: /\bONLINE\b/.test(txt) ? 1 : 0,
       loginWords: /(sign in|log in|email address|password)/i.test(txt) ? 1 : 0,
+      shellServer: shellServer,
       bridge: {
         ckUpdateState: typeof window.ckUpdateState,
         ckUpdateCheck: typeof window.ckUpdateCheck,
@@ -65,6 +74,8 @@ try {
     signedIn: seen.loginWords === 0,
     updateBridge: seen.bridge.ckUpdateState === 'function' && seen.bridge.ckUpdateCheck === 'function' && seen.bridge.ckUpdateInstall === 'function',
     printBridge: seen.bridge.ckPrintDoc === 'function',
+    // the page posts its receipt document and its open-bill state here, so it has to answer
+    shellServerUp: /^answered 2\d\d$/.test(String(seen.shellServer || '')),
   };
   out.pass = { all: Object.values(checks).every(Boolean), checks };
   emit(null);
