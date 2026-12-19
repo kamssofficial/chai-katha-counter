@@ -1,0 +1,120 @@
+name: Matrix on a candidate build
+# Verification only. Takes the built candidate from an existing run, installs it, and runs the
+# Windows and printer matrix against it on both targets. Nothing is published.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run id that holds the dist-new artifact'
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  packaged:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CK_TARGET: P
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-new
+          path: dist-new
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install the candidate
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist-new -Filter '*.exe' | Select-Object -First 1).FullName
+          if (-not $setup) { Write-Host '::error title=MATRIX-P::no installer in the artifact'; exit 1 }
+          Write-Host ("installing " + $setup)
+          Start-Process -FilePath $setup -ArgumentList '/S' -Wait
+          $app = $null
+          for ($i = 0; $i -lt 45 -and -not $app; $i++) { Start-Sleep -Seconds 2; $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          if (-not $app) { Write-Host '::error title=MATRIX-P::no counter exe after install'; exit 1 }
+          "CK_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host ("candidate " + $app.VersionInfo.ProductVersion)
+      - name: Printer on a file port
+        shell: pwsh
+        run: |
+          Start-Service Spooler -ErrorAction SilentlyContinue
+          $out = "$env:RUNNER_TEMP\ck-out.prn"
+          New-Item -ItemType File -Path $out -Force | Out-Null
+          Add-PrinterPort -Name $out -ErrorAction Stop
+          $drv = $null
+          try { Add-PrinterDriver -Name 'Generic / Text Only' -ErrorAction Stop; $drv = 'Generic / Text Only' } catch { Write-Host "driver: $($_.Exception.Message)" }
+          if (-not $drv) { Write-Host '::error title=MATRIX-P::no text-only driver'; exit 1 }
+          Add-Printer -Name CKTest -DriverName $drv -PortName $out -ErrorAction Stop
+          rundll32 printui.dll,PrintUIEntry /y /n "CKTest"
+          "CK_PRINT_FILE=$out" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "driver: $drv on $out"
+      - name: Run the matrix
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-matrix-p
+          CK_RAW_DUMP: ${{ runner.temp }}\ck-raw-p.bin
+          CK_WATCHDOG_MS: '1500000'
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+          node matrix.mjs
+          if (Test-Path matrix-report-P.json) { Get-Content matrix-report-P.json -Raw | Write-Host }
+
+  live:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CK_TARGET: L
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-new
+          path: dist-new
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install the candidate
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist-new -Filter '*.exe' | Select-Object -First 1).FullName
+          if (-not $setup) { Write-Host '::error title=MATRIX-L::no installer in the artifact'; exit 1 }
+          Write-Host ("installing " + $setup)
+          Start-Process -FilePath $setup -ArgumentList '/S' -Wait
+          $app = $null
+          for ($i = 0; $i -lt 45 -and -not $app; $i++) { Start-Sleep -Seconds 2; $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          if (-not $app) { Write-Host '::error title=MATRIX-L::no counter exe after install'; exit 1 }
+          "CK_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host ("candidate " + $app.VersionInfo.ProductVersion)
+      - name: Printer on a file port
+        shell: pwsh
+        run: |
+          Start-Service Spooler -ErrorAction SilentlyContinue
+          $out = "$env:RUNNER_TEMP\ck-out.prn"
+          New-Item -ItemType File -Path $out -Force | Out-Null
+          Add-PrinterPort -Name $out -ErrorAction Stop
+          $drv = $null
+          try { Add-PrinterDriver -Name 'Generic / Text Only' -ErrorAction Stop; $drv = 'Generic / Text Only' } catch { Write-Host "driver: $($_.Exception.Message)" }
+          if (-not $drv) { Write-Host '::error title=MATRIX-L::no text-only driver'; exit 1 }
+          Add-Printer -Name CKTest -DriverName $drv -PortName $out -ErrorAction Stop
+          rundll32 printui.dll,PrintUIEntry /y /n "CKTest"
+          "CK_PRINT_FILE=$out" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "driver: $drv on $out"
+      - name: Run the matrix
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-matrix-l
+          CK_RAW_DUMP: ${{ runner.temp }}\ck-raw-l.bin
+          CK_WATCHDOG_MS: '1500000'
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+          node matrix.mjs
+          if (Test-Path matrix-report-L.json) { Get-Content matrix-report-L.json -Raw | Write-Host }
