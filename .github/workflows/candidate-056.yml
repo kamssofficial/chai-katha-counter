@@ -1,6 +1,11 @@
 name: Candidate build, test, publish
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish this build to the feed (yes/no)'
+        required: false
+        default: 'no'
   # a push that touches the shell patch, the bridge or the tests builds and tests
   # straight away, so a change cannot sit untested in the repo
   push:
@@ -65,6 +70,7 @@ jobs:
           node lan-patch25.mjs
           node lan-patch26.mjs
           node lan-patch27.mjs
+          node lan-patch28.mjs
       - name: Install
         run: npm install --no-audit --no-fund
       - name: Build the newer build, do not publish
@@ -359,6 +365,9 @@ jobs:
   # live page on an upgraded counter have all passed in this same run.
   publish:
     needs: [updater, lan, liveproof]
+    # Nothing publishes by itself any more: the release moment is a person's decision, and
+    # the build goes out together with the page and the app. A push builds and proves only.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == 'yes' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
