@@ -37,8 +37,10 @@ function ckServeSite() {
 let mainWindow = null;
 let lastAutoReloadDay = '';
 let ckPrintInFlight = 0;
-let ckPosBusy = { busy: true, why: 'no-page-report', at: 0 };
-globalThis.__ckSetPosBusy = (busy, why) => { ckPosBusy = { busy: !!busy, why: String(why || ''), at: Date.now() }; };
+let ckPosBusy = { busy: true, why: 'no-page-report', at: 0, reported: false };
+const ckPosBusySince = Date.now();
+let ckNoPageReportLogged = false;
+globalThis.__ckSetPosBusy = (busy, why) => { ckPosBusy = { busy: !!busy, why: String(why || ''), at: Date.now(), reported: true }; };
 ipcMain.on('ck:pos-state-ipc', (event, state) => {
   if (!fromMain(event) || !state || typeof state.busy !== 'boolean') return;
   globalThis.__ckSetPosBusy(state.busy, state.why);
@@ -249,7 +251,11 @@ if (!gotLock) {
     let lastIdleReload = 0, watchBusy = false;
     const idleWatch = async () => {
       if (watchBusy || !mainWindow || mainWindow.isDestroyed()) return;
-      if (ckPosBusy.busy || !ckPosBusy.at || Date.now() - ckPosBusy.at > 12000) return;
+      const noPageReport = !ckPosBusy.reported;
+      const noReportGraceExpired = noPageReport && Date.now() - ckPosBusySince >= 60 * 1000;
+      if (noPageReport && !noReportGraceExpired) return;
+      if (!noPageReport && ckPosBusy.busy) return;
+      if (noReportGraceExpired && !ckNoPageReportLogged) { ckNoPageReportLogged = true; updLog('page busy signal not received within 60 seconds; allowing update check (no-page-report)'); }
       if (Date.now() - lastIdleReload < 30 * 60 * 1000) return;
       if (globalThis.__ckLedgerOpen && globalThis.__ckLedgerOpen()) return;
       let idle = 0;
