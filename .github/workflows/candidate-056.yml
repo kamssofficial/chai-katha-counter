@@ -255,7 +255,7 @@ jobs:
           $r = Get-Content update-panel-report.json -Raw | ConvertFrom-Json
           if ($r.fatal) { throw ("the panel test did not finish: " + $r.fatal) }
           if (-not $r.pass) { throw 'the panel test wrote no verdict' }
-          $want = @('bridge_exposes_check','bridge_exposes_install','install_refuses_when_nothing_ready','check_answers','check_names_the_feed_version','check_refused_while_busy')
+          $want = @('bridge_exposes_check','bridge_exposes_install','install_refuses_when_nothing_ready','check_answers','check_names_the_feed_version','check_refused_while_busy','check_not_refused_for_nonblocking_sheet')
           $bad = @()
           foreach ($k in $want) { if (-not $r.pass.PSObject.Properties[$k] -or -not $r.pass.$k) { $bad += $k } }
           Write-Host ("panel: " + ($r.summary | ConvertTo-Json -Compress -Depth 6))

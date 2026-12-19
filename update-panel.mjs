@@ -68,6 +68,14 @@ try {
   }, why);
   await setBusy('test bill open');
   await sleep(6000);
+  // A visible sheet alone is not a bill/print/sync and must not stall update checks.
+  out.sheetSeen = await page.evaluate(async () => {
+    try { return await window.ckPosState(true, 'sheet'); }
+    catch (e) { return { ok: false, reason: String((e && e.message) || e) }; }
+  });
+  out.checkWhileSheet = await page.evaluate(async () => {
+    try { return await window.ckUpdateCheck(); } catch (e) { return { threw: String((e && e.message) || e) }; }
+  });
   // Exercise the same preload IPC method used by the live page, not the CSP-blocked loopback URL.
   out.busySeen = await page.evaluate(async () => {
     try { return await window.ckPosState(true, 'test bill open'); }
@@ -87,6 +95,8 @@ try {
     check: out.check,
     checkMs: out.checkMs,
     checkWhileBusy: out.checkWhileBusy,
+    sheetSeen: out.sheetSeen || '',
+    checkWhileSheet: out.checkWhileSheet,
     busySeen: out.busySeen || '',
   };
   out.pass = {
@@ -96,6 +106,7 @@ try {
     check_answers: !!(out.check && out.check.ok === true && String(out.check.current || '').length > 0 && typeof out.check.updateAvailable === 'boolean'),
     check_names_the_feed_version: !!(out.check && out.check.ok === true && String(out.check.version || '').length > 0),
     check_refused_while_busy: !!(out.busySeen && out.busySeen.ok === true && out.checkWhileBusy && out.checkWhileBusy.ok === false && /busy|bill|open|print|sync/i.test(String(out.checkWhileBusy.reason || ''))),
+    check_not_refused_for_nonblocking_sheet: !!(out.sheetSeen && out.sheetSeen.ok === true && out.checkWhileSheet && out.checkWhileSheet.ok === true),
   };
   emit();
 } catch (e) {

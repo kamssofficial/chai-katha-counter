@@ -1,15 +1,13 @@
-// 0.1.55: the page tells the shell about an open bill over the shell's own channel, not the network.
+// 0.1.55: report POS activity over preload IPC, but leave printing on window.print().
 //
-// What the shell's log said on the last run, in the page's own words:
-//   Refused to connect to 'http://127.0.0.1:41739/ck/pos-state' because it violates the following
-//   Content Security Policy directive: "connect-src 'self' https://*.supabase.co wss://*.supabase.co"
-// The shell's server was up the whole time - "shell server for the page: http://127.0.0.1:41739" is
-// in the same log - but the page's own security policy forbids it from connecting there. No header
-// the shell sends can change that; the policy is the page's.
+// The live page's fast print path is window.print(), intercepted by lan13.js and converted
+// to a raw ESC/POS slip. Offering ckPrintDoc makes the page choose the slow document path
+// instead, so this patch deliberately removes that function from both preload and page bridge.
+// The local HTTP printdoc route remains for a page served from this PC as a fallback.
 //
-// So the two things the page sends go through the preload's IPC channel instead, which no browser
-// policy can block: the open-bill state, and the receipt document when the preload offers one.
-// The HTTP routes stay as they are for the case where the page is served from the PC.
+// The page's CSP blocks loopback fetches from the live site. POS busy reports therefore use
+// preload IPC. Only bill/print/sync activity blocks update checks; a continuous busy state
+// may defer checks for at most one hour. Actual installs remain blocked while activity is live.
 // Run after lan-patch24..28.
 import fs from 'fs';
 
@@ -21,36 +19,73 @@ let main = read('main.js');
 let pre = read('preload.js');
 let bridge = read('pagebridge.js');
 
-// ---- 1. the shell takes the open-bill state over IPC ---------------------------
+// ---- 1. one shared, timestamped POS-busy record -------------------------------
 const handlerAnchor = "  ipcMain.handle('ck:update-now', (event) => ckInstallNow(event));";
 must(main.includes(handlerAnchor), 'the update-now handler is not where it was');
 must(!main.includes('ck:pos-state-ipc'), 'the pos-state IPC handler is already there');
-must(!main.includes("ipcMain.handle('ck:print-doc'"), 'the receipt IPC handler is already there');
-const printHandler = [
-  "  ipcMain.handle('ck:print-doc', async (event, html) => {",
-  "    if (!fromMain(event)) return { ok: false, reason: 'not allowed' };",
-  "    const h = globalThis.__ckPrintDocHandler;",
-  "    if (typeof h !== 'function') return { ok: false, reason: 'receipt printer is not ready' };",
-  "    try { return await h(html); } catch (e) { return { ok: false, reason: String((e && e.message) || e) }; }",
-  "  });",
-].join('\n');
-const busyHandler = [
-  '  // 0.1.55: the page cannot reach loopback because its own CSP forbids it; accept busy state over preload IPC.',
+must(!main.includes("ipcMain.handle('ck:print-doc'"), 'unexpected receipt IPC handler already exists');
+
+const busyIpc = [
+  '  // Preserve the start of a continuous blocking interval; renderer heartbeats must not reset its age.',
+  '  globalThis.__ckSetPosBusy = (busy, why) => {',
+  '    const now = Date.now();',
+  "    const reason = String(why || '');",
+  '    const blocking = !!busy && /(bill|print|sync)/i.test(reason);',
+  '    const previous = globalThis.__ckPosBusy;',
+  "    const wasBlocking = !!(previous && previous.busy && /(bill|print|sync)/i.test(String(previous.why || '')));",
+  '    const since = blocking ? (wasBlocking && Number(previous.since) > 0 ? Number(previous.since) : now) : 0;',
+  '    globalThis.__ckPosBusy = { busy: !!busy, why: reason, at: now, since };',
+  '  };',
   "  ipcMain.handle('ck:pos-state-ipc', (event, msg) => {",
   '    if (!fromMain(event)) return { ok: false };',
   '    const m = msg || {};',
-  "    globalThis.__ckPosBusy = { busy: !!m.busy, why: String(m.why || ''), at: Date.now() };",
+  '    globalThis.__ckSetPosBusy(!!m.busy, m.why);',
   '    return { ok: true };',
-  '  });',
+  '  });'
 ].join('\n');
-main = main.replace(handlerAnchor, handlerAnchor + '\n' + printHandler + '\n' + busyHandler);
-// ---- 2. the preload offers it to the page --------------------------------------
-must(pre.includes('window.ckUpdateNow'), 'the preload is not the one this patch expects');
+main = main.replace(handlerAnchor, handlerAnchor + '\n' + busyIpc);
+
+// Keep install protection strict, but ignore non-blocking page UI such as a startup sheet.
+const busyGuard = /  const ckPosBusy = \(\) => \{[\s\S]*?\n  \};/;
+must(busyGuard.test(main), 'the updater busy guard anchor is missing');
+main = main.replace(busyGuard, [
+  '  const ckPosBusy = () => {',
+  '    try {',
+  '      const b = globalThis.__ckPosBusy;',
+  "      if (b && b.busy && /(bill|print|sync)/i.test(String(b.why || ''))) return String(b.why || 'pos busy');",
+  '    } catch (e) {}',
+  "    try { if (ckPrintInFlight > 0) return 'printing'; } catch (e) {}",
+  "    return '';",
+  '  };'
+].join('\n'));
+
+// A check may defer for a genuine bill/print/sync, but not indefinitely.
+const oldCheck = [
+  '      const busy = ckPosBusy();',
+  "      if (busy) { updLog('check skipped, ' + busy); setTimeout(ckCheck, 10 * 60 * 1000); return; }"
+].join('\n');
+must(main.includes(oldCheck), 'the scheduled update-check guard is missing');
+main = main.replace(oldCheck, [
+  '      const busy = ckPosBusy();',
+  '      const b = globalThis.__ckPosBusy;',
+  '      const busyFor = busy && b && Number(b.since) > 0 ? Date.now() - Number(b.since) : 0;',
+  '      const busyLimitReached = !!(busy && busyFor >= 60 * 60 * 1000);',
+  "      if (busy && !busyLimitReached) { updLog('check skipped, ' + busy); setTimeout(ckCheck, 10 * 60 * 1000); return; }",
+  "      if (busyLimitReached) updLog('busy limit reached after one hour; checking anyway, ' + busy);"
+].join('\n'));
+
+// The offline/local page still uses HTTP. Give it the same timestamp semantics as IPC.
+const oldHttpSet = "globalThis.__ckPosBusy = { busy: !!msg.busy, why: String(msg.why || ''), at: Date.now() };";
+must(main.includes(oldHttpSet), 'the local pos-state HTTP route is missing');
+main = main.replace(oldHttpSet, 'globalThis.__ckSetPosBusy(!!msg.busy, msg.why);');
+
+// ---- 2. preload exposes busy state only; it must not expose document printing --
+pre = pre.replace(/\n?window\.ckPrintDoc\s*=\s*function\s*\([^)]*\)\s*\{[\s\S]*?\n\};\s*/g, '\n');
+must(!pre.includes('window.ckPrintDoc'), 'preload still exposes the document print function');
 if (!pre.includes('window.ckPosState')) {
   pre = pre.replace(/\s*$/, '\n') + [
     '',
-    '// 0.1.55: the page reports whether a bill is open. The loopback HTTP route is blocked by the',
-    "// page's own Content Security Policy, so this goes over IPC, which no page policy can stop.",
+    '// The live page CSP blocks loopback HTTP; report POS state over preload IPC.',
     'window.ckPosState = function (busy, why) {',
     "  try { return ipcRenderer.invoke('ck:pos-state-ipc', { busy: !!busy, why: String(why || '') }); }",
     "  catch (e) { return Promise.resolve({ ok: false }); }",
@@ -59,33 +94,33 @@ if (!pre.includes('window.ckPosState')) {
   ].join('\n');
 }
 
-// ---- 3. the page's bridge uses it, and keeps the preload's print path ----------
-const pollOld = "fetch((window.__ckShellBase || '') + '/ck/pos-state', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ busy: !!why, why: why }) }).catch(function(){});";
+// ---- 3. bridge reports bill/print/sync, never offers ckPrintDoc ---------------
+const docBlock = /\n    window\.ckPrintDoc = function\(html\)\{[\s\S]*?\n    \};\n/;
+must(docBlock.test(bridge), 'the pagebridge document-print function is not where expected');
+bridge = bridge.replace(docBlock, '\n');
+must(!bridge.includes('window.ckPrintDoc'), 'pagebridge still exposes the document print function');
+
+const pollOld = "fetch('/ck/pos-state', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ busy: !!why, why: why }) }).catch(function(){});";
 must(bridge.includes(pollOld), 'the busy poller is not where it was');
 bridge = bridge.replace(pollOld, [
   "if (typeof window.ckPosState === 'function') { try { window.ckPosState(!!why, why); } catch (e) {} }",
-  "          else { fetch((window.__ckShellBase || '') + '/ck/pos-state', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ busy: !!why, why: why }) }).catch(function(){}); }",
+  "          else { fetch('/ck/pos-state', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ busy: !!why, why: why }) }).catch(function(){}); }"
 ].join(' '));
 
-const docOld = '    window.ckPrintDoc = function(html){';
-must(bridge.includes(docOld), 'the print bridge is not where it was');
-bridge = bridge.replace(docOld, [
-  '    // 0.1.55: the preload already offers a print path over IPC, and the page\'s own security',
-  '    // policy blocks the loopback POST. Keep the preload\'s, and fall back to the POST only if',
-  '    // there is none.',
-  '    var __ckIpcDoc = window.ckPrintDoc;',
-  '    window.ckPrintDoc = function(html){',
-  '      if (typeof __ckIpcDoc === \'function\') { try { return __ckIpcDoc(html); } catch (e) {} }',
-].join('\n'));
+must(bridge.includes("return 'view';"), 'active bill view reason is missing');
+must(bridge.includes("return 'cart';"), 'active cart reason is missing');
+bridge = bridge.replace("return 'view';", "return 'bill';");
+bridge = bridge.replace("return 'cart';", "return 'bill';");
 
-// ---- 4. prove it ---------------------------------------------------------------
-must(main.includes("ipcMain.handle('ck:pos-state-ipc'"), 'the IPC handler did not apply');
-must(main.includes("ipcMain.handle('ck:print-doc'"), 'the receipt IPC handler did not apply');
-must(pre.includes('window.ckPosState'), 'the preload did not get the channel');
-must(bridge.includes('window.ckPosState(!!why, why)'), 'the poller does not use the channel');
-must(bridge.includes('var __ckIpcDoc = window.ckPrintDoc;'), 'the print bridge does not keep the preload path');
+// ---- 4. fail the patch if either invariant was not applied --------------------
+must(main.includes("ipcMain.handle('ck:pos-state-ipc'"), 'the busy IPC handler did not apply');
+must(main.includes('busyFor >= 60 * 60 * 1000'), 'the one-hour update-check cap did not apply');
+must(main.includes('/(bill|print|sync)/i.test(String(b.why || \'\'))'), 'the updater does not filter non-blocking UI states');
+must(pre.includes('window.ckPosState'), 'the preload did not expose the busy IPC channel');
+must(!pre.includes('window.ckPrintDoc') && !bridge.includes('window.ckPrintDoc'), 'document printing is still offered to the page');
+must(bridge.includes("return 'bill';"), 'active bill/cart states are not classified as bill activity');
 
 write('main.js', main);
 write('preload.js', pre);
 write('pagebridge.js', bridge);
-console.log('lan-patch29: the open-bill state and the receipt document go over IPC, not the blocked loopback');
+console.log('lan-patch29: busy reports use IPC; document printing is not offered; update checks have a one-hour busy cap');
