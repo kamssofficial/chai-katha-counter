@@ -43,7 +43,7 @@ jobs:
           $r = Get-Content cache882-report.json -Raw | ConvertFrom-Json
           if ($r.fatal) { throw ("the test did not finish: " + $r.fatal) }
           if (-not $r.pass) { throw 'the test wrote no verdict' }
-          $want = @('cache_is_current','shell_list_complete','offline_tiles','offline_styled','offline_fonts','offline_app_state','offline_tappable')
+          $want = @('cache_is_current','worker_controls_page','shell_list_complete','offline_tiles','offline_styled','offline_fonts','offline_app_state','offline_tappable')
           $bad = @()
           foreach ($k in $want) { if (-not $r.pass.PSObject.Properties[$k] -or -not $r.pass.$k) { $bad += $k } }
           Write-Host ("summary: " + ($r.summary | ConvertTo-Json -Compress -Depth 6))
