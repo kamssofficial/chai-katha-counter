@@ -1,0 +1,74 @@
+// The build the shop would get, opened the way it opens on the counter: is the page the live
+// site, is the number on the page the number the site is serving right now, and are the shop's
+// orders on the board? That is exactly what 0.1.53 got wrong: it served a frozen copy of the page
+// and the board came up empty.
+import { _electron as electron } from 'playwright';
+import fs from 'fs';
+
+const EXE = process.env.CK_EXE;
+const LIVE_ORIGIN = 'https://chaikathaapp.kamss.in';
+const out = { pass: null, fatal: null };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const save = () => { try { fs.writeFileSync('live-report.json', JSON.stringify(out)); } catch (_) {} };
+const emit = (e) => {
+  try { if (e) out.fatal = String((e && e.stack) || e).split('\n').slice(0, 6).join(' | '); } catch (_) {}
+  save();
+  try { console.log('::error title=LIVEPAGE::' + JSON.stringify(out).slice(0, 13000).replace(/\n/g, ' ')); } catch (_) {}
+};
+process.on('uncaughtException', (e) => { emit(e); setTimeout(() => process.exit(0), 200); });
+process.on('unhandledRejection', (e) => { emit(e); setTimeout(() => process.exit(0), 200); });
+
+try {
+  const app = await electron.launch({ executablePath: EXE, args: ['--no-sandbox'], timeout: 150000 });
+  const page = await app.firstWindow({ timeout: 150000 });
+  page.setDefaultTimeout(30000);
+  await page.waitForLoadState('domcontentloaded');
+  await sleep(18000);
+
+  const seen = await page.evaluate(async () => {
+    const txt = document.body ? document.body.innerText : '';
+    let served = '';
+    try {
+      const r = await fetch('/version.json?cb=' + Date.now(), { cache: 'no-store' });
+      if (r.ok) served = String((await r.json()).version || '');
+    } catch (e) { served = 'unreadable: ' + String((e && e.message) || e); }
+    return {
+      url: location.href,
+      origin: location.origin,
+      servedVersion: served,
+      printButtons: (txt.match(/^Print$/gm) || []).length,
+      rupee: (txt.match(/₹/g) || []).length,
+      tables: (txt.match(/^D\d+$/gm) || []).length,
+      online: /\bONLINE\b/.test(txt) ? 1 : 0,
+      loginWords: /(sign in|log in|email address|password)/i.test(txt) ? 1 : 0,
+      bridge: {
+        ckUpdateState: typeof window.ckUpdateState,
+        ckUpdateCheck: typeof window.ckUpdateCheck,
+        ckUpdateInstall: typeof window.ckUpdateInstall,
+        ckPrintDoc: typeof window.ckPrintDoc,
+        preload: typeof window.__ckPreload === 'string' ? window.__ckPreload : typeof window.__ckPreload,
+      },
+      head: txt.slice(0, 160),
+    };
+  });
+
+  out.page = seen;
+  out.appVersion = (() => { try { return app.evaluate(async ({ app }) => app.getVersion()); } catch (e) { return 'unreadable'; } })();
+  out.appVersion = await out.appVersion;
+  await app.close().catch(() => {});
+
+  const checks = {
+    pageIsTheLiveSite: seen.origin === LIVE_ORIGIN,
+    pageServedByTheSite: /^\d+$/.test(String(seen.servedVersion)),
+    ordersOnTheBoard: seen.printButtons > 0,
+    signedIn: seen.loginWords === 0,
+    updateBridge: seen.bridge.ckUpdateState === 'function' && seen.bridge.ckUpdateCheck === 'function' && seen.bridge.ckUpdateInstall === 'function',
+    printBridge: seen.bridge.ckPrintDoc === 'function',
+  };
+  out.pass = { all: Object.values(checks).every(Boolean), checks };
+  emit(null);
+} catch (e) {
+  emit(e);
+}
+setTimeout(() => process.exit(0), 300);
