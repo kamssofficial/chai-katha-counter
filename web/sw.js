@@ -1,4 +1,4 @@
-const CACHE = 'chaiapp-v892-1';
+const CACHE = 'chaiapp-v893-1';
 
 // Safari refuses a navigation whose response came back through a redirect
 // ("Response served by service worker has redirections"). Pages answers
@@ -35,7 +35,7 @@ const OFFLINE = '<!doctype html><html lang="en"><head><meta charset="utf-8">'
 /* 882: the exact shell the page loads, stamped at build time. Parsing index.html at install was
    the failure point - when that fetch timed out, only the images landed and a cold start had no
    CSS and no JS at all. */
-const SHELL = /*CK_SHELL*/["./app.css?v=892", "./fonts.css?v=790", "./qr.js?v=741", "./app.js?v=892", "./supabase.min.js"]/*CK_SHELL_END*/;
+const SHELL = /*CK_SHELL*/["./app.css?v=893", "./fonts.css?v=790", "./qr.js?v=741", "./app.js?v=893", "./supabase.min.js"]/*CK_SHELL_END*/;
 
 const ASSETS = [
   './manifest.webmanifest',
