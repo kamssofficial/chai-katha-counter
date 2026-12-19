@@ -818,7 +818,10 @@ function start(opts) {
         const raw = await printRaw(r.job);
         if (raw.ok) {
           markPrinted(id + ':' + kind);
-          const tr = { receipt: tReceipt, print: raw.ms, mode: 'raw', rawBytes: raw.bytes, printer: raw.printer, helperMs: raw.helperMs };
+          const tr = { receipt: tReceipt, print: raw.ms, mode: 'raw', rawBytes: raw.bytes, printer: raw.printer, helperMs: raw.helperMs,
+            /* The spooler's own word, which is what the page is told to trust: the bytes it
+               accepted, whether the job left the queue, and the queue state when it did not. */
+            written: raw.written == null ? 0 : raw.written, queued: !!raw.queued, state: raw.state || '' };
           json(req, res, 200, { ok: true, printed: true, already: false, id: id, kind: kind, ms: Date.now() - t0, t: tr });
           return;
         }

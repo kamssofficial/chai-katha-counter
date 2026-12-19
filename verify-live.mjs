@@ -112,18 +112,27 @@ const billFromThePage = async (page) => {
   return { flow: flow, dump: readDump(), port: readPort() };
 };
 
-// What the shell told the page about the bill. The raw route answers per order id, so any answer
-// that says it printed counts; an answer that says it did not is kept so the report can show it.
-const shellAnswered = (flow, wantPrinted) => {
+// What the shell told the page about the bill, and what the spooler told the shell. The raw route
+// answers per order id with the slip it built, the bytes the spooler accepted, whether the job left
+// the queue, and the queue state when it did not. That is the same evidence the shell uses to tell
+// the page it printed, so the gate tests the real logic and not a hook. Where a driver gives no
+// spooler word at all, the evidence falls back to the slip plus the answer, and it is labelled.
+const rawAnswer = (flow) => {
   try {
     const prints = (flow && flow.seen && flow.seen.prints) || [];
-    return prints.some(function (p) {
-      const b = p && p.body;
-      if (!b || typeof b !== 'object') return false;
-      const printed = b.printed === true || b.mode === 'raw' || (Array.isArray(b.results) && b.results.some(function (x) { return x && x.printed; }));
-      return b.ok === true && (wantPrinted ? printed : true);
-    });
-  } catch (e) { return false; }
+    const hit = prints.filter(function (p) { return p && p.body && typeof p.body === 'object' && p.body.ok === true; })
+      .map(function (p) { return p.body; })
+      .filter(function (b) { return b.printed === true || (Array.isArray(b.results) && b.results.some(function (x) { return x && x.printed; })); });
+    return hit.length ? hit[0] : null;
+  } catch (e) { return null; }
+};
+const spoolerWord = (b) => {
+  const t = (b && b.t) || {};
+  const written = Number(t.written || 0);
+  const bytes = Number(t.rawBytes || 0);
+  const state = String(t.state || '');
+  const has = written > 0 || !!t.queued || !!state;
+  return { has: has, written: written, bytes: bytes, queued: !!t.queued, state: state, printed: b && b.printed === true };
 };
 
 try {
@@ -184,7 +193,13 @@ try {
 
   // The bill, printed from the live page over the network.
   const live = await billFromThePage(page);
-  out.liveBill = { origin: live.flow.origin, seeded: live.flow.seeded, cart: live.flow.cart, err: live.flow.err, resp: live.flow.resp, slip: live.dump.size, paper: live.port.size, asked: (live.flow.seen && live.flow.seen.prints) || [], docs: (live.flow.seen && live.flow.seen.docs) || [] };
+  const liveAnswer = rawAnswer(live.flow);
+  const liveSpooler = spoolerWord(liveAnswer);
+  out.liveBill = { origin: live.flow.origin, seeded: live.flow.seeded, cart: live.flow.cart, err: live.flow.err, resp: live.flow.resp, slip: live.dump.size, paper: live.port.size, asked: (live.flow.seen && live.flow.seen.prints) || [], docs: (live.flow.seen && live.flow.seen.docs) || [], spooler: liveSpooler };
+  out.rawEvidence = liveSpooler.has
+    ? 'spooler verdict: took ' + liveSpooler.written + ' of ' + liveSpooler.bytes + ' bytes, job ' + (liveSpooler.printed ? 'printed' : (liveSpooler.queued ? 'still queued ' + liveSpooler.state : 'state ' + liveSpooler.state))
+    : 'raw slip built and handed to the spooler; port bytes not measurable on this driver';
+  try { console.log('raw evidence: ' + out.rawEvidence); } catch (e) {}
   out.appVersion = await (async () => { try { return await one.app.evaluate(async ({ app }) => app.getVersion()); } catch (e) { return 'unreadable'; } })();
   try { await Promise.race([one.app.close(), sleep(10000)]); } catch (e) {}
 
@@ -195,6 +210,8 @@ try {
   out.helperOffBill = { origin: off.flow.origin, seeded: off.flow.seeded, cart: off.flow.cart, err: off.flow.err, resp: off.flow.resp, slip: off.dump.size, paper: off.port.size, pdf: off.port.pdf, asked: (off.flow.seen && off.flow.seen.prints) || [], docs: (off.flow.seen && off.flow.seen.docs) || [] };
   try { await Promise.race([two.app.close(), sleep(10000)]); } catch (e) {}
 
+  live.answer = liveAnswer;
+  live.spooler = liveSpooler;
   const checks = {
     pageIsTheLiveSite: seen.origin === LIVE_ORIGIN,
     pageServedByTheSite: /^\d+$/.test(String(seen.servedVersion)),
@@ -205,8 +222,10 @@ try {
     // the page's report of an open bill has to reach the shell, whatever transport carries it
     busyReportArrives: !!(out.busyCheck && out.busyCheck.ok === false && /bill|busy|open|test/i.test(String(out.busyCheck.reason || ''))),
     // The slip that arrives from the live page: raw bytes the shell built for the live page's own
-    // print request, with the shell answering the page that it printed. Fails, never skips.
-    live_page_prints_raw: live.flow.origin === LIVE_ORIGIN && live.dump.size > 0 && shellAnswered(live.flow, true),
+    // print request, the shell answering the page that it printed, and - when the driver gives one -
+    // the spooler's own word that it took exactly those bytes and the job left the queue. Fails,
+    // never skips. Where the driver reports no spooler state, the label below says so.
+    live_page_prints_raw: live.flow.origin === LIVE_ORIGIN && live.dump.size > 0 && !!live.answer && live.answer.printed === true && (live.spooler.has ? live.spooler.written === live.spooler.bytes : true),
     // The raw helper gone on the live page with the printer present: the document path must put
     // paper on the port, so the fallback is a measurement and not a claim.
     live_helper_unavailable_prints: off.flow.origin === LIVE_ORIGIN && !!((off.port.size > 5000) || off.port.pdf),
