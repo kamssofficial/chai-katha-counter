@@ -329,10 +329,11 @@ try {
     billZeroMoney: zeroMoney,
   };
   out.pass = {
-    // The bridge check is about the slip that arrives from the page under test: raw bytes
-    // built by the shell for the page's own print request. It fails, never skips, when the
-    // page cannot reach the shell - and when CK_EXPECT_ORIGIN is set it must be that page.
-    live_page_prints_raw: bill.mode === 'raw' && bill.rawBytes > 0 && (!process.env.CK_EXPECT_ORIGIN || String(out.origin || '').indexOf(process.env.CK_EXPECT_ORIGIN) >= 0),
+    // The offline case, and named for it: this page is served by the shell with the network
+    // blackholed, so its origin is the shell's own server and its CSP 'self' is that server. It
+    // proves the raw path works with no internet. It does not prove the live origin and must never
+    // stand in for that: the live origin is gated in verify-live.mjs.
+    offline_page_prints_raw: bill.mode === 'raw' && bill.rawBytes > 0,
     bill_printed_raw: bill.mode === 'raw' && bill.rawBytes > 0,
     kot_printed_raw: kot.mode === 'raw' && kot.rawBytes > 0,
     counter_bill_raw: counter.mode === 'raw' && counter.rawBytes > 0,
@@ -355,8 +356,9 @@ try {
     no_empty_slip: slips.every((c) => (c.slip && c.slip.size > 0)),
     // A printer that does not exist must not print a bill: no paper, and the bill stays open.
     missing_printer_refuses: fb.mode === 'raw' && !(fb.port && (fb.port.size > 5000 || fb.port.pdf)) && !!(fb.pageResp && fb.pageResp.status && fb.pageResp.status !== 'billed'),
-    // The raw helper gone with the printer present: the document path must still put paper out.
-    helper_unavailable_prints: helperOff.mode !== 'raw' && !!((helperOff.port && helperOff.port.size > 5000) || (helperOff.port && helperOff.port.pdf)),
+    // The raw helper gone with the printer present, offline: the document path must still put
+    // paper out. The same proof on the live origin is live_helper_unavailable_prints.
+    offline_helper_unavailable_prints: helperOff.mode !== 'raw' && !!((helperOff.port && helperOff.port.size > 5000) || (helperOff.port && helperOff.port.pdf)),
   };
   emit();
 } catch (e) {

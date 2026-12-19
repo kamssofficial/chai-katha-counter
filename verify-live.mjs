@@ -1,12 +1,20 @@
 // The build the shop would get, opened the way it opens on the counter: is the page the live
-// site, is the number on the page the number the site is serving right now, and are the shop's
-// orders on the board? That is exactly what 0.1.53 got wrong: it served a frozen copy of the page
-// and the board came up empty.
+// site, is the number on the page the number the site is serving right now, are the shop's
+// orders on the board, and does a bill printed from that live page reach the printer?
+// That last one is the whole point. Origin decides the CSP: a page served from a local file or
+// from the shell's own server has 'self' pointing at that server, so a route that is blocked on
+// https://chaikathaapp.kamss.in is allowed there and the check passes for a reason that does not
+// exist on his machine. Only the live origin proves his case, so this file prints the bill on the
+// live page over the network and reads the slip off the printer. The blackholed run in
+// lan-test16.mjs is the offline case and is named offline for that reason.
 import { _electron as electron } from 'playwright';
 import fs from 'fs';
 
 const EXE = process.env.CK_EXE;
 const LIVE_ORIGIN = 'https://chaikathaapp.kamss.in';
+const LIVE_URL = LIVE_ORIGIN + '/?station=1&paper=80';
+const DUMP = process.env.CK_RAW_DUMP || '';
+const PORT = process.env.CK_PRINT_FILE || '';
 const out = { pass: null, fatal: null };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -19,12 +27,111 @@ const emit = (e) => {
 process.on('uncaughtException', (e) => { emit(e); setTimeout(() => process.exit(0), 200); });
 process.on('unhandledRejection', (e) => { emit(e); setTimeout(() => process.exit(0), 200); });
 
-try {
-  const app = await electron.launch({ executablePath: EXE, args: ['--no-sandbox'], timeout: 150000 });
+// ESC/POS control sequences out, paper text back: the slip as the printer would put it out.
+const paperText = (buf) => {
+  const keep = [];
+  for (let i = 0; i < buf.length; i++) {
+    const b = buf[i];
+    if (b === 0x1b) { const n = buf[i + 1]; i += (n === 0x40 ? 1 : 2); continue; }
+    if (b === 0x1d) { const n = buf[i + 1]; i += (n === 0x56 ? 3 : 2); continue; }
+    keep.push(b);
+  }
+  return Buffer.from(keep).toString('latin1').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+};
+const readDump = () => {
+  try { const b = fs.readFileSync(DUMP); return { size: b.length, text: paperText(b).slice(0, 700) }; }
+  catch (e) { return { size: 0, text: '' }; }
+};
+const readPort = () => {
+  try { const b = fs.readFileSync(PORT); return { size: b.length, pdf: b.slice(0, 5).toString('latin1') === '%PDF-', text: paperText(b).slice(0, 700) }; }
+  catch (e) { return { size: 0, pdf: false, text: '' }; }
+};
+const clear = () => { try { fs.writeFileSync(PORT, ''); } catch (e) {} try { fs.writeFileSync(DUMP, ''); } catch (e) {} };
+
+// Open the build the way the counter opens it, on the live site over the network.
+const launch = async (extraEnv) => {
+  const env = Object.assign({}, process.env, { CK_URL: LIVE_URL }, extraEnv || {});
+  const app = await electron.launch({ executablePath: EXE, args: ['--no-sandbox'], env: env, timeout: 150000 });
   const page = await app.firstWindow({ timeout: 150000 });
   page.setDefaultTimeout(30000);
   await page.waitForLoadState('domcontentloaded');
   await sleep(18000);
+  return { app: app, page: page };
+};
+
+// The bill the shop makes: a table, two teas, then the page's own Save and print. What the page
+// asked the shell for, and what the shell answered, are both kept: a slip with no answer from
+// the shell would be paper nobody was told about, and an answer with no slip would be the lie
+// this whole gate exists to catch.
+const billFromThePage = async (page) => {
+  const flow = await page.evaluate(async () => {
+    const r = { origin: location.origin, seeded: '', cart: 0, resp: null, err: null, seen: null };
+    try {
+      window.__ckSeen = { prints: [], docs: [] };
+      const of = window.fetch;
+      window.fetch = async function (u, o) {
+        const res = await of.apply(this, arguments);
+        try {
+          const url = String((u && u.url) || u);
+          if (url.indexOf('/ck/print') >= 0) {
+            let body = null;
+            try { body = await res.clone().json(); } catch (e) { body = 'unreadable'; }
+            window.__ckSeen.prints.push({ url: url, status: res.status, body: body });
+          }
+        } catch (e) {}
+        return res;
+      };
+      const od = window.ckPrintDoc;
+      if (typeof od === 'function') {
+        window.ckPrintDoc = async function (h) {
+          const res = await od.apply(this, arguments);
+          try { window.__ckSeen.docs.push(res); } catch (e) {}
+          return res;
+        };
+      }
+      if (typeof S === 'undefined' || !S) { r.err = 'no shop state on the page'; return r; }
+      S.settings = Object.assign({}, S.settings || {}, { shopCode: 'TEST', shopName: 'Chai Katha', shopAddress: 'Near KSRTC Bus Stand Nayaks Road Kasaragod', waiters: ['Test Waiter'] });
+      S.menu = [{ id: 'm1', name: 'Kadak Chai', price: 15 }];
+      S.orders = [];
+      S.cart = {};
+      S.kotPrint = false;
+      r.seeded = 'ok';
+      openTable('D1');
+      await new Promise((res) => setTimeout(res, 300));
+      chgQty('m1', 1);
+      chgQty('m1', 1);
+      r.cart = (typeof cartItems === 'function' ? cartItems() : []).reduce(function (n, i) { return n + (i.qty || 0); }, 0);
+      if (!r.cart) { r.err = 'the cart is empty'; return r; }
+      const p = await saveBillAndPrint();
+      r.resp = JSON.stringify(p === undefined ? null : p).slice(0, 300);
+    } catch (e) { r.err = String((e && e.message) || e); }
+    try { r.seen = window.__ckSeen; } catch (e) {}
+    return r;
+  });
+  await sleep(5000);
+  return { flow: flow, dump: readDump(), port: readPort() };
+};
+
+// What the shell told the page about the bill. The raw route answers per order id, so any answer
+// that says it printed counts; an answer that says it did not is kept so the report can show it.
+const shellAnswered = (flow, wantPrinted) => {
+  try {
+    const prints = (flow && flow.seen && flow.seen.prints) || [];
+    return prints.some(function (p) {
+      const b = p && p.body;
+      if (!b || typeof b !== 'object') return false;
+      const printed = b.printed === true || b.mode === 'raw' || (Array.isArray(b.results) && b.results.some(function (x) { return x && x.printed; }));
+      return b.ok === true && (wantPrinted ? printed : true);
+    });
+  } catch (e) { return false; }
+};
+
+try {
+  // ---- pass 1: the live page, the bridge reports, and a bill printed raw ----
+  clear();
+  const one = await launch({});
+  const page = one.page;
+  await sleep(4000);
 
   const seen = await page.evaluate(async () => {
     const txt = document.body ? document.body.innerText : '';
@@ -74,9 +181,19 @@ try {
     try { return await window.ckUpdateCheck(); } catch (e) { return { threw: String((e && e.message) || e) }; }
   });
   await page.evaluate(() => { window.__ckBusyWhy = function () { return ''; }; });
-  out.appVersion = (() => { try { return app.evaluate(async ({ app }) => app.getVersion()); } catch (e) { return 'unreadable'; } })();
-  out.appVersion = await out.appVersion;
-  await app.close().catch(() => {});
+
+  // The bill, printed from the live page over the network.
+  const live = await billFromThePage(page);
+  out.liveBill = { origin: live.flow.origin, seeded: live.flow.seeded, cart: live.flow.cart, err: live.flow.err, resp: live.flow.resp, slip: live.dump.size, paper: live.port.size, asked: (live.flow.seen && live.flow.seen.prints) || [], docs: (live.flow.seen && live.flow.seen.docs) || [] };
+  out.appVersion = await (async () => { try { return await one.app.evaluate(async ({ app }) => app.getVersion()); } catch (e) { return 'unreadable'; } })();
+  try { await Promise.race([one.app.close(), sleep(10000)]); } catch (e) {}
+
+  // ---- pass 2: the raw helper gone, the printer present, on the live page again ----
+  clear();
+  const two = await launch({ CK_RAW_HELPER: 'off' });
+  const off = await billFromThePage(two.page);
+  out.helperOffBill = { origin: off.flow.origin, seeded: off.flow.seeded, cart: off.flow.cart, err: off.flow.err, resp: off.flow.resp, slip: off.dump.size, paper: off.port.size, pdf: off.port.pdf, asked: (off.flow.seen && off.flow.seen.prints) || [], docs: (off.flow.seen && off.flow.seen.docs) || [] };
+  try { await Promise.race([two.app.close(), sleep(10000)]); } catch (e) {}
 
   const checks = {
     pageIsTheLiveSite: seen.origin === LIVE_ORIGIN,
@@ -87,6 +204,12 @@ try {
     printBridge: seen.bridge.ckPrintDoc === 'function',
     // the page's report of an open bill has to reach the shell, whatever transport carries it
     busyReportArrives: !!(out.busyCheck && out.busyCheck.ok === false && /bill|busy|open|test/i.test(String(out.busyCheck.reason || ''))),
+    // The slip that arrives from the live page: raw bytes the shell built for the live page's own
+    // print request, with the shell answering the page that it printed. Fails, never skips.
+    live_page_prints_raw: live.flow.origin === LIVE_ORIGIN && live.dump.size > 0 && shellAnswered(live.flow, true),
+    // The raw helper gone on the live page with the printer present: the document path must put
+    // paper on the port, so the fallback is a measurement and not a claim.
+    live_helper_unavailable_prints: off.flow.origin === LIVE_ORIGIN && !!((off.port.size > 5000) || off.port.pdf),
   };
   out.pass = { all: Object.values(checks).every(Boolean), checks };
   emit(null);

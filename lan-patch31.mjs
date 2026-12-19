@@ -121,9 +121,11 @@ const pass = "    bridge_installed: out.bridge && out.bridge.shellPrint === true
 if (test.includes(pass)) {
   test = test.replace(pass, "    bridge_installed: out.bridge && out.bridge.shellPrint === true && out.bridge.printType === 'function',\n    print_result_waiter_installed: out.bridge && out.bridge.printResultWaiter === true,");
 } else if (!test.includes('print_result_waiter_installed')) {
-  // The page-print verdict moved to the slip check; the waiter is recorded beside it.
-  must(test.includes('    live_page_prints_raw:'), 'the page-print verdict line is not where expected');
-  test = test.replace('    live_page_prints_raw:', "    print_result_waiter_installed: out.bridge && out.bridge.printResultWaiter === true,\n    live_page_prints_raw:");
+  // The page-print verdict moved to the slip check; the waiter is recorded beside it. The
+  // offline case carries that verdict now, so take whichever name the file uses.
+  const anchor = test.includes('    offline_page_prints_raw:') ? '    offline_page_prints_raw:' : '    live_page_prints_raw:';
+  must(test.includes(anchor), 'the page-print verdict line is not where expected');
+  test = test.replace(anchor, "    print_result_waiter_installed: out.bridge && out.bridge.printResultWaiter === true,\n" + anchor);
 }
 write('lan-test16.mjs', test);
 
