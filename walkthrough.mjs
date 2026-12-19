@@ -23,14 +23,23 @@ try { fs.writeFileSync('walkthrough.json', JSON.stringify({ started: true, at: n
 setTimeout(() => { emit(new Error('watchdog')); process.exit(0); }, Number(process.env.CK_WATCHDOG_MS || 900000));
 
 // ---- the input helper: one JSON command per line, one "ok" per line back
-const helperPath = path.resolve('input.ps1');
-const input = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', helperPath], { stdio: ['pipe', 'pipe', 'inherit'] });
+// Node would not resolve "powershell" from this spawn on the runner, so the shell is named by
+// its full path when it is there, and every stream is guarded: a helper that cannot start is a
+// reported fact, never a crash that hides the reason.
+const helperScript = path.resolve('input.ps1');
+const psExe = (() => {
+  const full = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  try { if (fs.existsSync(full)) return full; } catch (e) {}
+  return 'powershell.exe';
+})();
+const input = spawn(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', helperScript], { stdio: ['pipe', 'pipe', 'pipe'] });
+out.helperExe = psExe;
 input.on('error', (e) => { out.helperSpawnError = String((e && e.message) || e); });
 input.on('exit', (c) => { out.helperExit = c; });
 input.stdin.on('error', (e) => { out.stdinError = String((e && e.message) || e); });
 const waiters = {};
 let buf = '';
-input.stdout.on('data', (d) => {
+input.stdout?.on('data', (d) => {
   buf += String(d);
   let i;
   while ((i = buf.indexOf('\n')) >= 0) {
@@ -49,9 +58,9 @@ const cmd = (o) => new Promise((res) => {
   const finish = (v) => { if (!done) { done = true; delete waiters[id]; res(v); } };
   waiters[id] = finish;
   setTimeout(() => finish('timeout'), o.op === 'sleep' ? (o.ms || 1000) + 5000 : 9000);
-  try { input.stdin.write(JSON.stringify(Object.assign({ id: id }, o)) + '\n'); } catch (e) { finish('err ' + e.message); }
+  try { if (!input.stdin) return finish('no stdin'); input.stdin.write(JSON.stringify(Object.assign({ id: id }, o)) + '\n'); } catch (e) { finish('err ' + e.message); }
 });
-input.stderr.on('data', (d) => { out.helperErr = (out.helperErr || '') + String(d).slice(0, 300); });
+input.stderr?.on('data', (d) => { out.helperErr = (out.helperErr || '') + String(d).slice(0, 300); });
 const helperAlive = async () => cmd({ op: 'sleep', ms: 60 });
 const moveTo = (x, y, ms) => cmd({ op: 'move', x, y, ms: ms || 550 });
 const clickAt = (x, y, ms) => cmd({ op: 'click', x, y, ms: ms || 550 });
@@ -212,5 +221,5 @@ try {
   try { await stopRec(); } catch (_) {}
 }
 try { await app.close(); } catch (_) {}
-try { input.stdin.write(JSON.stringify({ op: 'quit' }) + '\n'); } catch (_) {}
+try { input.stdin?.write(JSON.stringify({ op: 'quit' }) + '\n'); } catch (_) {}
 emit(null);
