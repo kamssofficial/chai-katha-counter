@@ -1,4 +1,4 @@
-const CACHE = 'chaiapp-v870-1';
+const CACHE = 'chaiapp-v877-1';
 
 // Safari refuses a navigation whose response came back through a redirect
 // ("Response served by service worker has redirections"). Pages answers
@@ -95,7 +95,9 @@ self.addEventListener('install', e => {
 });
 
 self.addEventListener('activate', e => {
+  /* 871: take the new build live immediately instead of waiting for every tab to close */
   e.waitUntil((async()=>{
+    try{ await self.clients.claim(); }catch(e){}
     const ks = await caches.keys();
     await Promise.all(ks.filter(k => k.startsWith('chaiapp-') && k !== CACHE).map(k => caches.delete(k)));
     try{

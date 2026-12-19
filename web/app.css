@@ -5040,3 +5040,11 @@ html,body{background:#f5f4f9!important;background-image:none!important;min-heigh
   .homeview{padding-bottom:calc(16px + env(safe-area-inset-bottom))!important}
   #app{padding-bottom:env(safe-area-inset-bottom)}
 }
+
+/* 877: at 320px the third tab ("Other") ran 15px past the right edge because the tabs kept their
+   fixed gap and padding. They share the row and shrink instead, with nothing changing at wider
+   widths where the row already fits. */
+@media (max-width:380px){
+  .ptabs{gap:6px!important;padding-left:0!important;padding-right:0!important}
+  .ptabs button{flex:1 1 0!important;min-width:0!important;padding-left:4px!important;padding-right:4px!important;font-size:15px!important;white-space:nowrap}
+}
