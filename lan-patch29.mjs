@@ -29,29 +29,21 @@ must(!main.includes("ipcMain.handle('ck:print-doc'"), 'the receipt IPC handler i
 const printHandler = [
   "  ipcMain.handle('ck:print-doc', async (event, html) => {",
   "    if (!fromMain(event)) return { ok: false, reason: 'not allowed' };",
-  "    if (typeof html !== 'string' || !html.trim() || html.length > 4000000) return { ok: false, reason: 'invalid receipt document' };",
-  "    const doc = new BrowserWindow({ show: false, width: 400, height: 800, webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false } });",
-  "    ckPrintInFlight++;",
-  "    try {",
-  "      await doc.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));",
-  "      const printed = await new Promise((resolve) => doc.webContents.print({ silent: true, printBackground: true, deviceName: '' }, (ok, reason) => resolve({ ok: !!ok, reason: reason || '' })));",
-  "      return printed.ok ? { ok: true } : { ok: false, reason: printed.reason || 'silent receipt print failed' };",
-  "    } catch (e) { return { ok: false, reason: String((e && e.message) || e) }; }",
-  "    finally { ckPrintInFlight = Math.max(0, ckPrintInFlight - 1); try { if (!doc.isDestroyed()) doc.destroy(); } catch (e) {} }",
+  "    const h = globalThis.__ckPrintDocHandler;",
+  "    if (typeof h !== 'function') return { ok: false, reason: 'receipt printer is not ready' };",
+  "    try { return await h(html); } catch (e) { return { ok: false, reason: String((e && e.message) || e) }; }",
   "  });",
-].join('\n');
-main = main.replace(handlerAnchor, handlerAnchor + '\\n' + printHandler);
-main = main.replace(handlerAnchor, handlerAnchor + '\n' + [
-  '  // 0.1.55: the page cannot reach the loopback server - its own Content Security Policy forbids',
-  '  // it - so the open-bill state comes through the preload instead. Same shape as the HTTP route.',
+].join('\\n');
+const busyHandler = [
+  '  // 0.1.55: the page cannot reach loopback because its own CSP forbids it; accept busy state over preload IPC.',
   "  ipcMain.handle('ck:pos-state-ipc', (event, msg) => {",
   '    if (!fromMain(event)) return { ok: false };',
   '    const m = msg || {};',
   "    globalThis.__ckPosBusy = { busy: !!m.busy, why: String(m.why || ''), at: Date.now() };",
   '    return { ok: true };',
   '  });',
-].join('\n'));
-
+].join('\\n');
+main = main.replace(handlerAnchor, handlerAnchor + '\\n' + printHandler + '\\n' + busyHandler);
 // ---- 2. the preload offers it to the page --------------------------------------
 must(pre.includes('window.ckUpdateNow'), 'the preload is not the one this patch expects');
 if (!pre.includes('window.ckPosState')) {
