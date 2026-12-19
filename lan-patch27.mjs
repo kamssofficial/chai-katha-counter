@@ -1,11 +1,8 @@
 // 0.1.55 follow-up: the page is the live site again, so its /ck/ calls have to reach the shell.
 //
-// The page talks to the shell over http://127.0.0.1:41739: it posts the receipt document to
-// /ck/printdoc and, every four seconds, posts whether a bill is open to /ck/pos-state. Both were
-// written as relative paths, which worked only while the page itself was served from that address.
-// On the live site they go to the website instead, so the shell never learns that a bill is open -
-// and the counter would install an update over an open bill. The gate caught it: asked for a check
-// with a bill open, the shell answered "here is 0.1.54" instead of "not now".
+// The receipt-document post still uses the shell's loopback server, not the live website origin.
+// POS busy state is already reported through preload IPC (window.ckPosState), so this patch must
+// not require or rewrite the retired /ck/pos-state fetch.
 //
 // Two changes, both needed:
 //   1. the bridge names the shell's address instead of relying on the page's origin;
@@ -23,7 +20,6 @@ const SHELL = 'http://127.0.0.1:41739';
 // ---- 1. the bridge posts to the shell by address ---------------------------------
 let bridge = read('pagebridge.js');
 must(bridge.includes("fetch('/ck/printdoc'"), 'the printdoc post is not where it was');
-must(bridge.includes("fetch('/ck/pos-state'"), 'the pos-state post is not where it was');
 
 if (!bridge.includes('__ckShellBase')) {
   bridge = bridge.replace(
@@ -36,8 +32,9 @@ if (!bridge.includes('__ckShellBase')) {
   must(bridge.includes('__ckShellBase'), 'the shell address did not go into the bridge');
 }
 bridge = bridge.split("fetch('/ck/printdoc'").join("fetch((window.__ckShellBase || '') + '/ck/printdoc'");
-bridge = bridge.split("fetch('/ck/pos-state'").join("fetch((window.__ckShellBase || '') + '/ck/pos-state'");
-must(!bridge.includes("fetch('/ck/"), 'a relative /ck/ post is still there');
+bridge = bridge.split("fetch((window.__ckShellBase || '') + '/ck/printdoc'").join("fetch((window.__ckShellBase || '') + '/ck/printdoc'");
+must(!bridge.includes("fetch('/ck/printdoc'"), 'the printdoc post is still relative');
+must(bridge.includes('window.ckPosState') || bridge.includes("fetch((window.__ckShellBase || '') + '/ck/pos-state'"), 'neither the IPC busy report nor the shell-addressed legacy busy post is present');
 
 // ---- 2. the shell answers the preflight and names the origin ---------------------
 let main = read('main.js');
@@ -69,6 +66,8 @@ if (!main.includes('Access-Control-Allow-Origin')) {
 must(main.includes("res.setHeader('Access-Control-Allow-Origin'"), 'the CORS header did not apply');
 must(main.includes("req.method === 'OPTIONS'"), 'the preflight answer did not apply');
 must(bridge.includes("__ckShellBase || ''") && bridge.includes(SHELL), 'the bridge still posts relative');
+must(bridge.includes("fetch((window.__ckShellBase || '') + '/ck/printdoc'"), 'the printdoc post is not addressed to the shell');
+must(bridge.includes('window.ckPosState') || bridge.includes("fetch((window.__ckShellBase || '') + '/ck/pos-state'"), 'the POS busy report is missing');
 
 write('main.js', main);
 write('pagebridge.js', bridge);

@@ -5,9 +5,8 @@
 // instead, so this patch deliberately removes that function from both preload and page bridge.
 // The local HTTP printdoc route remains for a page served from this PC as a fallback.
 //
-// The page's CSP blocks loopback fetches from the live site. POS busy reports therefore use
-// preload IPC. Only bill/print/sync activity blocks update checks; a continuous busy state
-// may defer checks for at most one hour. Actual installs remain blocked while activity is live.
+// POS busy reports use the existing preload IPC listener. Only bill/print/sync activity blocks
+// update checks; a continuous busy state may defer checks for at most one hour.
 // Run after lan-patch24..28.
 import fs from 'fs';
 
@@ -22,28 +21,27 @@ let bridge = read('pagebridge.js');
 // ---- 1. one shared, timestamped POS-busy record -------------------------------
 const handlerAnchor = "  ipcMain.handle('ck:update-now', (event) => ckInstallNow(event));";
 must(main.includes(handlerAnchor), 'the update-now handler is not where it was');
-must(!main.includes('ck:pos-state-ipc'), 'the pos-state IPC handler is already there');
 must(!main.includes("ipcMain.handle('ck:print-doc'"), 'unexpected receipt IPC handler already exists');
 
-const busyIpc = [
-  '  // Preserve the start of a continuous blocking interval; renderer heartbeats must not reset its age.',
-  '  globalThis.__ckSetPosBusy = (busy, why) => {',
-  '    const now = Date.now();',
-  "    const reason = String(why || '');",
-  '    const blocking = !!busy && /(bill|print|sync)/i.test(reason);',
-  '    const previous = globalThis.__ckPosBusy;',
-  "    const wasBlocking = !!(previous && previous.busy && /(bill|print|sync)/i.test(String(previous.why || '')));",
-  '    const since = blocking ? (wasBlocking && Number(previous.since) > 0 ? Number(previous.since) : now) : 0;',
-  '    globalThis.__ckPosBusy = { busy: !!busy, why: reason, at: now, since };',
-  '  };',
-  "  ipcMain.handle('ck:pos-state-ipc', (event, msg) => {",
-  '    if (!fromMain(event)) return { ok: false };',
-  '    const m = msg || {};',
-  '    globalThis.__ckSetPosBusy(!!m.busy, m.why);',
-  '    return { ok: true };',
-  '  });'
+// The source already owns the ck:pos-state-ipc listener and preload sends to it.
+// Keep that single listener; upgrade only its existing setter with a continuous-busy timestamp.
+const posIpcCount = (main.match(/ipcMain\\.(?:on|handle)\\('ck:pos-state-ipc'/g) || []).length;
+must(posIpcCount === 1, 'expected the existing single ck:pos-state-ipc handler, found ' + posIpcCount);
+const oldBusySetter = "globalThis.__ckSetPosBusy = (busy, why) => { ckPosBusy = { busy: !!busy, why: String(why || ''), at: Date.now(), reported: true }; };";
+const newBusySetter = [
+  'globalThis.__ckSetPosBusy = (busy, why) => {',
+  '  const now = Date.now();',
+  "  const reason = String(why || '');",
+  '  const blocking = !!busy && /(bill|print|sync)/i.test(reason);',
+  '  const previous = globalThis.__ckPosBusy;',
+  "  const wasBlocking = !!(previous && previous.busy && /(bill|print|sync)/i.test(String(previous.why || '')));",
+  '  const since = blocking ? (wasBlocking && Number(previous.since) > 0 ? Number(previous.since) : now) : 0;',
+  '  globalThis.__ckPosBusy = { busy: !!busy, why: reason, at: now, since, reported: true };',
+  '  ckPosBusy = { busy: !!busy, why: reason, at: now, reported: true };',
+  '};'
 ].join('\n');
-main = main.replace(handlerAnchor, handlerAnchor + '\n' + busyIpc);
+must(main.includes(oldBusySetter) || main.includes('const newBusySetter ='), 'existing POS busy setter is missing');
+if (main.includes(oldBusySetter)) main = main.replace(oldBusySetter, newBusySetter);
 
 // Keep install protection strict, but ignore non-blocking page UI such as a startup sheet.
 const busyGuard = /  const ckPosBusy = \(\) => \{[\s\S]*?\n  \};/;
@@ -102,11 +100,16 @@ bridge = bridge.replace(docBlock, '\n');
 
 
 const pollOld = "fetch((window.__ckShellBase || '') + '/ck/pos-state', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ busy: !!why, why: why }) }).catch(function(){});";
-must(bridge.includes(pollOld), 'the busy poller is not where it was');
-bridge = bridge.replace(pollOld, [
-  "if (typeof window.ckPosState === 'function') { try { window.ckPosState(!!why, why); } catch (e) {} }",
-  "          else { fetch('/ck/pos-state', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ busy: !!why, why: why }) }).catch(function(){}); }"
-].join(' '));
+// Current pagebridge already reports through window.ckPosState/preload IPC. Only migrate the
+// retired HTTP poller when it is actually present; never duplicate or replace an existing IPC report.
+if (!bridge.includes('window.ckPosState(!!why, why)')) {
+  if (bridge.includes(pollOld)) {
+    bridge = bridge.replace(pollOld, "if (typeof window.ckPosState === 'function') { try { window.ckPosState(!!why, why); } catch (e) {} }");
+  } else {
+    must(bridge.includes("fetch('/ck/pos-state'") || bridge.includes("fetch((window.__ckShellBase || '') + '/ck/pos-state'"), 'the busy poller is missing');
+    bridge = bridge.replace(/fetch\\((?:\\(window\\.__ckShellBase \\|\\| ''\\) \\+ )?'\\/ck\\/pos-state'[^;]*\\);?/, "if (typeof window.ckPosState === 'function') { try { window.ckPosState(!!why, why); } catch (e) {} }");
+  }
+}
 
 must(bridge.includes("return 'view';"), 'active bill view reason is missing');
 must(bridge.includes("return 'cart';"), 'active cart reason is missing');
@@ -114,7 +117,7 @@ bridge = bridge.replace("return 'view';", "return 'bill';");
 bridge = bridge.replace("return 'cart';", "return 'bill';");
 
 // ---- 4. fail the patch if either invariant was not applied --------------------
-must(main.includes("ipcMain.handle('ck:pos-state-ipc'"), 'the busy IPC handler did not apply');
+must((main.match(/ipcMain\\.(?:on|handle)\\('ck:pos-state-ipc'/g) || []).length === 1, 'the built main.js must retain exactly one ck:pos-state-ipc handler');
 must(main.includes('busyFor >= 60 * 60 * 1000'), 'the one-hour update-check cap did not apply');
 must(main.includes('/(bill|print|sync)/i.test(String(b.why || \'\'))'), 'the updater does not filter non-blocking UI states');
 must(pre.includes('window.ckPosState'), 'the preload did not expose the busy IPC channel');
