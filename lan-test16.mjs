@@ -155,7 +155,7 @@ const runFlow = async (page, label, kind, body) => {
   const t0 = Date.now();
   const r = await page.evaluate(body);
   const ms = Date.now() - t0;
-  await sleep(1800);
+  await sleep(3500);
   const paper = readPaper();
   const dump = readDump();
   const raw = dump.size > 0 && paper.size === 0;
@@ -203,38 +203,43 @@ try {
     return { cart: cart, resp: JSON.stringify(r === undefined ? null : r).slice(0, 200), orders: (S.orders || []).length };
   });
 
-  // 2. table D2: one tea, sent to the kitchen, which prints the KOT
+  // 2. table D2: one tea, saved, then the KOT button on that order
   await runFlow(page, 'kot', 'kot', async () => {
-    S.kotPrint = true;
+    S.kotPrint = false;
     openTable('D2');
     await new Promise((r) => setTimeout(r, 300));
     chgQty('m1', 1);
-    const cart = (typeof cartItems === 'function' ? cartItems() : []).map((i) => ({ id: i.id, qty: i.qty }));
-    if (!cart.length) return { err: 'the cart is empty, nothing was sent' };
-    const r = await saveOrderOnly();
-    return { cart: cart, resp: JSON.stringify(r === undefined ? null : r).slice(0, 200), orders: (S.orders || []).length };
+    if (!(typeof cartItems === 'function' && cartItems().length)) return { err: 'the cart is empty' };
+    await saveOrderOnly();
+    const o = (S.orders || []).filter((x) => String(x.ref) === 'D2').pop();
+    if (!o) return { err: 'no order saved for D2' };
+    const r = await printKOT(o.id);
+    return { order: o.id, resp: JSON.stringify(r === undefined ? null : r).slice(0, 120) };
   });
 
-  // 3. table D3: one tea, bill saved, then the counter's own Print bill button
-  const d3 = await runFlow(page, 'bill-d3-setup', 'bill', async () => {
-    S.kotPrint = false;
+  // 3. table D3: one tea, saved, then the counter's own Print bill button on that table
+  await runFlow(page, 'counter-bill', 'bill', async () => {
     openTable('D3');
     await new Promise((r) => setTimeout(r, 300));
     chgQty('m1', 1);
-    if (!(typeof cartItems === 'function' && cartItems().length)) return { err: 'the cart is empty, nothing was saved' };
-    await saveBillAndPrint();
-    await new Promise((r) => setTimeout(r, 400));
-    const o = (S.orders || []).filter((x) => String(x.ref) === 'D3').pop();
-    return { order: o ? o.id : '' };
-  });
-  const d3id = (d3.pageResp && d3.pageResp.order) || '';
-  await runFlow(page, 'counter-bill', 'bill', async () => {
+    if (!(typeof cartItems === 'function' && cartItems().length)) return { err: 'the cart is empty' };
+    await saveOrderOnly();
     const r = await printTableBill('D3');
-    return { resp: JSON.stringify(r === undefined ? null : r).slice(0, 200) };
+    return { resp: JSON.stringify(r === undefined ? null : r).slice(0, 120) };
   });
 
-  // 4. the same D3 bill over the LAN endpoint, the way a tablet at the counter asks for it
-  if (d3id) await lanCase(page, 'lan-bill', 'bill', d3id);
+  // 4. table D4: one tea, saved, then the same bill asked for over the LAN endpoint
+  const d4 = await runFlow(page, 'lan-setup', 'bill', async () => {
+    openTable('D4');
+    await new Promise((r) => setTimeout(r, 300));
+    chgQty('m1', 1);
+    if (!(typeof cartItems === 'function' && cartItems().length)) return { err: 'the cart is empty' };
+    await saveOrderOnly();
+    const o = (S.orders || []).filter((x) => String(x.ref) === 'D4').pop();
+    return { order: o ? o.id : '' };
+  });
+  const d4id = (d4.pageResp && d4.pageResp.order) || '';
+  if (d4id) await lanCase(page, 'lan-bill', 'bill', d4id);
 
   try {
     const logPath = path.join(process.env.CK_PROFILE, 'raw1', 'ck-diagnostic.log');
@@ -282,7 +287,7 @@ try {
   // Every slip after the first is printed by a helper that is already warm.
   const warmCases = [kot, counter, lan].filter((c) => c && c.ms > 0);
   const warmMs = warmCases.length ? Math.max.apply(null, warmCases.map((c) => c.ms)) : 0;
-  const slips = out.cases.filter((c) => c.label !== 'bill-d3-setup');
+  const slips = out.cases.filter((c) => c.label !== 'lan-setup');
 
   out.summary = {
     billMode: bill.mode, billBytes: bill.rawBytes, billEndToEndMs: bill.ms, billSlip: bill.slip && bill.slip.size, billPort: bill.port && bill.port.size,
