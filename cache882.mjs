@@ -92,6 +92,17 @@ const readLook = async (page) => page.evaluate(() => {
   };
 });
 
+// The cache only serves a page the worker controls. On a fresh deploy the new worker installs
+// on the first visit and controls the page after a reload; closing before that leaves a counter
+// whose next offline start has nothing to serve it, which is what run 50466508903 measured.
+const waitController = async (page, ms) => {
+  const t0 = Date.now();
+  try {
+    await page.waitForFunction(() => !!(navigator.serviceWorker && navigator.serviceWorker.controller), { timeout: ms });
+    return Date.now() - t0;
+  } catch (e) { return -1; }
+};
+
 const waitTiles = async (page, ms) => {
   const t0 = Date.now();
   try {
@@ -108,6 +119,7 @@ try {
   const p1tiles = await waitTiles(one.page, 90000);
   await one.page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
   const p1tiles2 = await waitTiles(one.page, 60000);
+  const p1controller = await waitController(one.page, 60000);
   // Give the worker time to finish its precache, and look until it holds the whole shell.
   let shell = await readShell(one.page);
   // The shell this page asked for is the shell the cache must hold: no pinned names.
@@ -124,14 +136,15 @@ try {
   const deadline = Date.now() + 90000;
   while (Date.now() < deadline && !holdsAll(shell)) { await sleep(3000); shell = await readShell(one.page); }
   const look1 = await readLook(one.page);
-  out.phase1 = { tilesMs: p1tiles, tilesAfterReloadMs: p1tiles2, shell: shell, look: look1 };
+  out.phase1 = { tilesMs: p1tiles, tilesAfterReloadMs: p1tiles2, controllerMs: p1controller, shell: shell, look: look1 };
+  await sleep(4000);
   try { await Promise.race([one.app.close(), sleep(8000)]); } catch (e) {}
-  await sleep(2000);
+  await sleep(3000);
 
   // ---- phase 2: the same counter, network cut, cold start ----
   const two = await launch(true);
   const t0 = two.t0;
-  const p2tiles = await waitTiles(two.page, 60000);
+  const p2tiles = await waitTiles(two.page, 90000);
   const tStyled = p2tiles >= 0 ? Date.now() - t0 : -1;
   const look2 = await readLook(two.page);
   // Tap the first table: a styled but dead page would leave the view where it was.
@@ -181,10 +194,12 @@ try {
     appState: look2.appState,
     appVersion: look2.appVersion,
     swController: shell2.sw,
+    phase1ControllerMs: p1controller,
     tap: tapped,
   };
   out.pass = {
     cache_is_current: (shell.cacheNames || []).some((n) => String(n).indexOf('chaiapp-v' + VERSION) >= 0),
+    worker_controls_page: !!shell.sw,
     shell_list_complete: asked.length > 0 && asked.every((w) => inCache(w)),
     offline_tiles: p2tiles >= 0 && look2.tiles > 0,
     offline_styled: styled,
