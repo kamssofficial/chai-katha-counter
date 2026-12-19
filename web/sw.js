@@ -1,4 +1,4 @@
-const CACHE = 'chaiapp-v877-1';
+const CACHE = 'chaiapp-v884-1';
 
 // Safari refuses a navigation whose response came back through a redirect
 // ("Response served by service worker has redirections"). Pages answers
@@ -31,6 +31,11 @@ const OFFLINE = '<!doctype html><html lang="en"><head><meta charset="utf-8">'
  + '</style></head><body><div><h1>No connection</h1>'
  + '<p>Chai Katha could not reach the kitchen. Check the Wi-Fi or data, then try again.</p>'
  + '<button onclick="location.reload()">Try again</button></div></body></html>';
+
+/* 882: the exact shell the page loads, stamped at build time. Parsing index.html at install was
+   the failure point - when that fetch timed out, only the images landed and a cold start had no
+   CSS and no JS at all. */
+const SHELL = /*CK_SHELL*/["./app.css?v=884", "./fonts.css?v=790", "./qr.js?v=741", "./app.js?v=884", "./supabase.min.js"]/*CK_SHELL_END*/;
 
 const ASSETS = [
   './manifest.webmanifest',
@@ -66,11 +71,11 @@ self.addEventListener('install', e => {
        page, so a cold start straight after install has everything and not just the images. */
     let shellText='';
     try{
-      const r=await ckPlain(await fetch('./index.html',{cache:'no-store',redirect:'follow',signal:AbortSignal.timeout(3000)}));
+      const r=await ckPlain(await fetch('./index.html',{cache:'no-store',redirect:'follow',signal:AbortSignal.timeout(8000)}));
       if(r&&r.ok){shellText=await r.clone().text();await c.put('./index.html',r);}
     }catch(_){}
     try{
-      const r2=await ckPlain(await fetch('./',{cache:'no-store',redirect:'follow',signal:AbortSignal.timeout(3000)}));
+      const r2=await ckPlain(await fetch('./',{cache:'no-store',redirect:'follow',signal:AbortSignal.timeout(8000)}));
       if(r2&&r2.ok&&!shellText){shellText=await r2.clone().text();}
     }catch(_){}
     const shellUrls=new Set();
@@ -82,11 +87,11 @@ self.addEventListener('install', e => {
         shellUrls.add(u.startsWith('./')||u.startsWith('/')?u:'./'+u);
       }
     }catch(_){}
-    const all=[...new Set([...ASSETS,...shellUrls])];
+    const all=[...new Set([...SHELL,...ASSETS,...shellUrls])];
     await Promise.allSettled(all.map(async a=>{
       try{
         const prior=await caches.match(a);if(prior){await c.put(a,prior);return;}
-        const r=await ckPlain(await fetch(a,{signal:AbortSignal.timeout(2500),redirect:'follow'}));
+        const r=await ckPlain(await fetch(a,{signal:AbortSignal.timeout(6000),redirect:'follow'}));
         if(r&&r.ok)await c.put(a,r);
       }catch(_){}
     }));
@@ -98,8 +103,17 @@ self.addEventListener('activate', e => {
   /* 871: take the new build live immediately instead of waiting for every tab to close */
   e.waitUntil((async()=>{
     try{ await self.clients.claim(); }catch(e){}
-    const ks = await caches.keys();
-    await Promise.all(ks.filter(k => k.startsWith('chaiapp-') && k !== CACHE).map(k => caches.delete(k)));
+    /* 884: never delete the previous build's cache until this one holds the whole shell. A build
+       change between an online load and a cold start used to leave a device with nothing to serve. */
+    let complete=true;
+    try{
+      const mine=await caches.open(CACHE);
+      for(const u of SHELL){ const hit=await mine.match(u); if(!hit){complete=false;break} }
+    }catch(_){complete=false}
+    if(complete){
+      const ks = await caches.keys();
+      await Promise.all(ks.filter(k => k.startsWith('chaiapp-') && k !== CACHE).map(k => caches.delete(k)));
+    }
     try{
       const c=await caches.open(CACHE);
       for(const req of await c.keys()){
