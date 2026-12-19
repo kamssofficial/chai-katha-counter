@@ -49,8 +49,12 @@ const launch = async (cut) => {
 
 // What the page is running and what it kept.
 const readShell = async (page) => page.evaluate(async () => {
-  const links = Array.from(document.querySelectorAll('link[rel=stylesheet]')).map((l) => l.getAttribute('href'));
-  const scripts = Array.from(document.querySelectorAll('script[src]')).map((s) => s.getAttribute('src'));
+  // Absolute URLs, resolved the way the browser resolves them: a page can write
+  // "./supabase.min.js" and the cache then holds the absolute URL, so comparing the raw
+  // attribute made a file that was cached look missing.
+  const abs = (u) => { try { return new URL(u, location.href).href; } catch (e) { return String(u); } };
+  const links = Array.from(document.querySelectorAll('link[rel=stylesheet]')).map((l) => abs(l.getAttribute('href')));
+  const scripts = Array.from(document.querySelectorAll('script[src]')).map((s) => abs(s.getAttribute('src')));
   let cacheNames = [];
   let held = [];
   let cacheErr = '';
@@ -110,10 +114,13 @@ try {
   const asked = Array.from(new Set([].concat(shell.links || [], shell.scripts || [])
     .filter(Boolean)
     .map((u) => String(u))
-    .filter((u) => /\.(js|css)(\?|$)/.test(u))));
+    .filter((u) => /\.(js|css)(\?|$)/.test(u))
+    .filter((u) => u.indexOf(SITE) === 0)));
   const wantCache = 'chaiapp-v' + VERSION + '-1';
   const cacheOf = (s2) => (s2.held || []).find((h) => h.name === wantCache) || (s2.held || []).find((h) => String(h.name).indexOf('chaiapp-v' + VERSION) >= 0) || { urls: [] };
-  const holdsAll = (s2) => { const c = cacheOf(s2); return asked.length > 0 && asked.every((u) => c.urls.some((x) => x.indexOf(u) >= 0 || x.indexOf(u.split('?')[0]) >= 0)); };
+  const short = (u) => String(u).replace(SITE, '');
+  const holds = (s2, u) => { const c = cacheOf(s2); return c.urls.some((x) => x === u || x.indexOf(u) >= 0); };
+  const holdsAll = (s2) => asked.length > 0 && asked.every((u) => holds(s2, u));
   const deadline = Date.now() + 90000;
   while (Date.now() < deadline && !holdsAll(shell)) { await sleep(3000); shell = await readShell(one.page); }
   const look1 = await readLook(one.page);
@@ -147,9 +154,9 @@ try {
   try { await Promise.race([two.app.close(), sleep(8000)]); } catch (e) {}
 
   const cache = cacheOf(shell);
-  const inCache = (w) => cache.urls.some((u) => u.indexOf(w) >= 0 || u.indexOf(String(w).split('?')[0]) >= 0);
+  const inCache = (w) => holds(shell, w);
   const shellList = {};
-  asked.forEach((w) => { shellList[w] = inCache(w); });
+  asked.forEach((w) => { shellList[short(w)] = inCache(w); });
   const families = ['app.js', 'app.css', 'fonts.css', 'qr.js', 'supabase.min.js'];
   const familyList = {};
   families.forEach((f) => { familyList[f] = cache.urls.filter((u) => u.indexOf(f) >= 0); });
