@@ -505,7 +505,7 @@ function start(opts) {
           }
           if (verdict === 'printed') { resolve({ ok: true, device: true, written: written }); return; }
           /* The spooler accepted the bytes but the job is still in the queue. That is only
-             paper if the device says it is ready; a paused queue, an offline printer or a
+             paper if the device says it is ready: a paused queue, an offline printer or a
              paper-out sensor all leave the job sitting there and must never read as printed. */
           rawState(printer).then((state) => {
             if (/offline|error|paused|paper|not\s*available|missing|door|jam|toner|intervention/i.test(state)) {
@@ -864,44 +864,14 @@ function start(opts) {
           } catch (e) {}
           const key = id ? id + ':' + (kind || 'bill') : '';
           const guard = process.env.CK_REQUIRE_PRINT_ID !== '0';
-          const go = (why, targetId, targetKind) => {
-            const pid = String(targetId || '');
-            const pkind = String(targetKind || kind || '').toLowerCase();
-            const pkey = pid ? pid + ':' + (pkind || 'bill') : key;
-            logf('print gate: allowing ' + (pkey || '(no id)') + (why ? ' - ' + why : ''));
-            const fallback = () => {
-              const wrapped = (ok, reason) => { if (ok && pkey && pkind !== 'qr' && pkind !== 'test') markPrinted(pkey); try { cb(ok, reason); } catch (e) {} };
-              try { return origPrint.call(wc, options, wrapped); }
-              catch (e) { logf('print gate: printer call failed ' + ((e && e.message) || e)); try { cb(false, 'print failed'); } catch (e2) {} }
-            };
-            // window.print() is the only page-facing print API. Turn its bill/KOT
-            // request into ESC/POS here; Chromium's document print is only a fallback
-            // when raw printing cannot be completed.
-            if ((pkind === 'bill' || pkind === 'kot') && pid) {
-              Promise.resolve().then(async () => {
-                try {
-                  const job = await jobFor(pid, pkind);
-                  if (job) {
-                    job.kind = pkind;
-                    const raw = await printRaw(job);
-                    if (raw.ok) { markPrinted(pkey); logf('window.print raw ' + pkey + ' ' + raw.bytes + ' bytes in ' + raw.ms + ' ms'); try { cb(true); } catch (e) {} return; }
-                    if (raw.device) { logf('window.print not printed for ' + pkey + ': ' + (raw.reason || 'the device did not take it')); try { cb(false, raw.reason || 'the printer did not take the slip'); } catch (e) {} return; }
-                    logf('window.print raw unavailable for ' + pkey + ': ' + (raw.reason || 'unknown') + '; using document fallback');
-                  } else { logf('window.print has no receipt data for ' + pkey + '; using document fallback'); }
-                } catch (e) { logf('window.print raw attempt failed for ' + pkey + ': ' + ((e && e.message) || e)); }
-                fallback();
-              });
-              return;
-            }
-            return fallback();
-          };
+          const go = (why) => { logf('print gate: allowing ' + (key || '(no id)') + (why ? ' - ' + why : '')); const wrapped = (ok, reason) => { if (ok && key && kind !== 'qr' && kind !== 'test') markPrinted(key); try { cb(ok, reason); } catch (e) {} }; try { return origPrint.call(wc, options, wrapped); } catch (e) { logf('print gate: printer call failed ' + ((e && e.message) || e)); try { cb(false, 'print failed'); } catch (e2) {} } };
           const refuse = (why) => { logf('print gate: refused ' + (key || '(no id)') + ' - ' + why); try { cb(false, why); } catch (e) {} };
           if (!guard) return go('guard off');
           // QR sheets and test prints never touch the bill marker.
           if (kind === 'qr' || kind === 'test') return go('kind ' + kind);
           if (kind === 'bill' || kind === 'kot') {
             if (key && printed[key]) { logf('print gate: skipped, already printed ' + key); try { cb(true); } catch (e) {} return; }
-            if (id) return go('', id, kind || 'bill');
+            if (id) return go('');
             // The counter's own Print bill (table bill, cart bar) builds its payload without
             // order ids, so the page sets no id there. Ask the page which bill is on screen
             // before deciding: refusing it means the counter prints nothing at all.
@@ -913,7 +883,7 @@ function start(opts) {
             if (derived) {
               const dkey = derived + ':' + (kind || 'bill');
               if (printed[dkey]) { logf('print gate: skipped, already printed ' + dkey + ' (id read from the counter screen)'); try { cb(true); } catch (e) {} return; }
-              return go('id read from the counter screen: ' + dkey, derived, kind || 'bill');
+              return go('id read from the counter screen: ' + dkey);
             }
             if (kind === 'kot') return go('an unidentified KOT is better printed than stopped');
             return go('no id on the counter screen - printing rather than losing the bill');
@@ -928,7 +898,7 @@ function start(opts) {
             if (derived) {
               const dkey = derived + ':bill';
               if (printed[dkey]) { logf('print gate: skipped, already printed ' + dkey + ' (id read from the counter screen)'); try { cb(true); } catch (e) {} return; }
-              return go('no kind, id read from the counter screen: ' + dkey, derived, 'bill');
+              return go('no kind, id read from the counter screen: ' + dkey);
             }
             return refuse('no kind and no id');
           }
@@ -954,7 +924,8 @@ function start(opts) {
       const base = { printBackground: true, preferCSSPageSize: true };
       const result = await new Promise((resolve) => {
         event.sender.print(Object.assign({}, base, { silent: true, deviceName: '' }), (ok, reason) => {
-          resolve(ok ? { ok: true } : { ok: false, reason: reason || 'printer refused the job' });
+          if (ok) return resolve({ ok: true });
+          event.sender.print(Object.assign({}, base, { silent: false }), (ok2, reason2) => resolve({ ok: !!ok2, fallback: true, reason: reason || reason2 }));
         });
       });
       currentPrintId = '';
