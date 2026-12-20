@@ -18,7 +18,7 @@ const emit = (e) => {
 };
 process.on('uncaughtException', (e) => { console.log('FATAL ' + ((e && e.stack) || e)); emit(e); process.exit(0); });
 process.on('unhandledRejection', (e) => { console.log('FATAL ' + ((e && e.stack) || e)); emit(e); process.exit(0); });
-setTimeout(() => { emit(new Error('watchdog')); process.exit(0); }, Number(process.env.CK_WATCHDOG_MS || 420000));
+setTimeout(() => { emit(new Error('watchdog')); process.exit(0); }, Number(process.env.CK_WATCHDOG_MS || 300000));
 
 const snap = async (name) => {
   await new Promise((r) => {
@@ -51,8 +51,16 @@ try {
       online: (navigator && navigator.onLine) || false,
     };
   }).catch((e) => 'page read failed ' + String((e && e.message) || e));
-  await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; try { w.show(); w.focus(); } catch (e) {} }).catch(() => {});
-  await sleep(1500);
+  // The window that holds the page is raised; the receipt window stays hidden where it belongs.
+  await app.evaluate(({ BrowserWindow }) => {
+    const all = BrowserWindow.getAllWindows();
+    const main = all.find((w) => { try { return w.webContents.getURL().indexOf('127.0.0.1') === 0; } catch (e) { return false; } }) || all[0];
+    for (const w of all) { if (w !== main) { try { w.hide(); } catch (e) {} } }
+    try { main.show(); main.focus(); main.setAlwaysOnTop(true, 'screen-saver'); } catch (e) {}
+  }).catch(() => {});
+  await sleep(1800);
+  // the page itself, so the frame shows the board whatever else is on the desktop
+  out.pagePng = await page.screenshot({ path: 'offline-page.png' }).then(() => { try { return fs.statSync('offline-page.png').size; } catch (e) { return 0; } }).catch((e) => 'page shot failed ' + String(e && e.message));
   out.png = await snap('offline.png');
   // the shell's own log, which says how it got the page
   const logPath = path.join(PROFILE, 'ck-diagnostic.log');
