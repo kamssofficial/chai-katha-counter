@@ -11,13 +11,18 @@ module.exports = `(function(){
   try{
     if (window.__ckPageBridge) return 'already';
     window.__ckPageBridge = true;
-    window.ckPrintDoc = function(html){
-      try{
-        return fetch('/ck/printdoc', { method:'POST', headers:{'content-type':'text/html; charset=utf-8'}, body:String(html||'') })
-          .then(function(r){ return r.json(); })
-          .catch(function(e){ return { ok:false, reason:'post failed: '+String((e&&e.message)||e) }; });
-      }catch(e){ return Promise.resolve({ ok:false, reason:'no fetch' }); }
-    };
+    // The document bridge is for the packaged loopback page only. The live
+    // origin keeps its window.print override because its CSP blocks loopback fetches.
+    var shellBase = String(window.__ckShellBase || '');
+    if (/^http:\/\/127\\.0\\.0\\.1(?::\\d+)?$/.test(shellBase)) {
+      window.ckPrintDoc = function(html){
+        try{
+          return fetch(shellBase + '/ck/printdoc', { method:'POST', headers:{'content-type':'text/html; charset=utf-8'}, body:String(html||'') })
+            .then(function(r){ return r.json(); })
+            .catch(function(e){ return { ok:false, reason:'post failed: '+String((e&&e.message)||e) }; });
+        }catch(e){ return Promise.resolve({ ok:false, reason:'no fetch' }); }
+      };
+    }
     // Sizes of the pieces of the receipt document, so a large document can be
     // explained instead of guessed at.
     window.__ckDocStats = function(){

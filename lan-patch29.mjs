@@ -93,10 +93,10 @@ if (!pre.includes('window.ckPosState')) {
   ].join('\n');
 }
 
-// ---- 3. bridge reports bill/print/sync, never offers ckPrintDoc ---------------
-const docBlock = /\n    window\.ckPrintDoc = function\(html\)\{[\s\S]*?\n    \};\n/;
-must(docBlock.test(bridge), 'the pagebridge document-print function is not where expected');
-bridge = bridge.replace(docBlock, '\n');
+// ---- 3. bridge reports bill/print/sync and retains the packaged document bridge ----
+must(bridge.includes('window.ckPrintDoc = function(html){'), 'the packaged document-print function is missing');
+must(bridge.includes("fetch(shellBase + '/ck/printdoc'"), 'the document bridge does not post to the shell base');
+must(bridge.includes("if (/^http:\\/\\/127\\\\.0\\\\.0\\\\.1(?::\\\\d+)?$/.test(shellBase))"), 'the document bridge is not restricted to the packaged loopback origin');
 
 
 const pollOld = "fetch((window.__ckShellBase || '') + '/ck/pos-state', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ busy: !!why, why: why }) }).catch(function(){});";
@@ -122,7 +122,7 @@ must(main.includes('busyFor >= 60 * 60 * 1000'), 'the one-hour update-check cap 
 must(main.includes('/(bill|print|sync)/i.test(String(b.why || \'\'))'), 'the updater does not filter non-blocking UI states');
 must(pre.includes('window.ckPosState'), 'the preload did not expose the busy IPC channel');
 must(!printDocAssignment.test(pre), 'preload still defines the document print function');
-must(!printDocAssignment.test(bridge), 'pagebridge still defines the document print function');
+must(printDocAssignment.test(bridge), 'pagebridge does not define the packaged document print function');
 must(bridge.includes("return 'bill';"), 'active bill/cart states are not classified as bill activity');
 
 write('main.js', main);
