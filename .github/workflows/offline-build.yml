@@ -27,6 +27,12 @@ jobs:
           Write-Host ("bundled app.js sha256 " + (Get-FileHash site/app.js -Algorithm SHA256).Hash)
           Write-Host ("bundled version.json " + (Get-Content site/version.json -Raw))
           Write-Host ("files in the copy: " + (Get-ChildItem -Recurse site -File).Count)
+          # The copy inside the program is the fallback for a dead line, so it must be the live
+          # page at the moment of the build. A build around a stale copy is refused.
+          $live = (Invoke-RestMethod 'https://chaikathaapp.kamss.in/version.json' -TimeoutSec 30).version
+          $bundled = (Get-Content site/version.json -Raw | ConvertFrom-Json).version
+          Write-Host ("live version.json " + $live + ", packaged " + $bundled)
+          if ("$live" -ne "$bundled") { throw "the packaged page is not the live page ($bundled vs $live)" }
       - name: Apply the shell patches the shop's shell runs
         env:
           CK_VERSION: '0.1.55'
@@ -113,20 +119,6 @@ jobs:
           rundll32 printui.dll,PrintUIEntry /y /n "CKTest"
           "CK_PRINT_FILE=$out" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "printer CKTest on $out"
-      - name: One counter, two runs
-        shell: pwsh
-        env:
-          CK_PROFILE: ${{ runner.temp }}\off-profile
-        run: |
-          # The warm run and the cold run must be the SAME counter: one profile folder, reached
-          # through two names, so the outage run starts from everything the online run left.
-          $root = $env:CK_PROFILE
-          New-Item -ItemType Directory -Force -Path "$root\p-shared" | Out-Null
-          foreach ($n in @('p-warm', 'p-cold')) {
-            if (Test-Path "$root\$n") { Remove-Item "$root\$n" -Recurse -Force }
-            New-Item -ItemType Junction -Path "$root\$n" -Target "$root\p-shared" | Out-Null
-            Write-Host ("$n -> " + (Get-Item "$root\$n").Target)
-          }
       - name: Warm it online, then prove it with the network cut
         shell: pwsh
         env:
