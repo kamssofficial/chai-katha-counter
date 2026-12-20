@@ -45,19 +45,25 @@ const readFile = (p) => {
     // modal and a click that lands on a card can still do nothing. Recorded before any interaction
     // and again after it is dismissed, so the verdict says which state it measured.
     const gateState = () => page.evaluate(() => {
-      const hit = document.querySelector('#ckNameGate, .ck-name-gate, .ckdlg, [role=dialog]');
-      const text = (hit ? String(hit.innerText || hit.textContent || '') : '').replace(/\s+/g, ' ').trim();
-      const btns = hit ? Array.from(hit.querySelectorAll('button')).map((b) => String(b.textContent || '').trim()) : [];
-      return { present: !!hit, id: hit ? String(hit.id || '') : '', cls: hit ? String(hit.className || '').slice(0, 80) : '', text: text.slice(0, 240), buttons: btns };
+      // The naming dialog is a sheet (#sheetRoot .sheet.ckdlg) and the page marks the state with
+      // a class on <html>. Both are recorded, because a class without a sheet still means the
+      // page thinks it is waiting for a name.
+      const sheet = document.querySelector('#sheetRoot .sheet.ckdlg, .ckdlg, [role=dialog]');
+      const gateOn = document.documentElement.classList.contains('ck-name-gate');
+      const text = (sheet ? String(sheet.innerText || sheet.textContent || '') : '').replace(/\s+/g, ' ').trim();
+      const btns = sheet ? Array.from(sheet.querySelectorAll('button')).map((b) => String(b.textContent || '').trim()) : [];
+      return { present: !!sheet || gateOn, sheetPresent: !!sheet, gateClassOn: gateOn,
+        id: sheet ? String(sheet.id || '') : '', cls: sheet ? String(sheet.className || '').slice(0, 80) : '',
+        text: text.slice(0, 240), buttons: btns };
     });
     out.gateBefore = await gateState();
     out.bodyHeadBefore = await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').trim().slice(0, 240));
     if (out.gateBefore.present) {
       // Dismiss it the way a shop would: type a name and press the save button.
       try {
-        const box = page.locator('#ckNameGate input, .ck-name-gate input, .ckdlg input, [role=dialog] input').first();
+        const box = page.locator('#sheetRoot .sheet.ckdlg input, .ckdlg input, [role=dialog] input').first();
         await box.fill('Test Counter', { timeout: 10000 });
-        const save = page.locator('#ckNameGate button, .ck-name-gate button, .ckdlg button, [role=dialog] button').filter({ hasText: /save name/i }).first();
+        const save = page.locator('#sheetRoot .sheet.ckdlg button, .ckdlg button, [role=dialog] button').filter({ hasText: /save name/i }).first();
         await save.click({ timeout: 10000 });
       } catch (e) { out.gateDismissErr = String((e && e.message) || e).split('\n')[0]; }
       await page.waitForTimeout(2000);
