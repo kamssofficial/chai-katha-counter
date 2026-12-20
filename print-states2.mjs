@@ -18,6 +18,10 @@ const PRINT_FILE = process.env.CK_PRINT_FILE;
 const DRIVER = process.env.CK_PRINT_DRIVER || 'Generic / Text Only';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const bytes = () => { try { return fs.statSync(PRINT_FILE).size; } catch (e) { return 0; } };
+// A file-port printer rewrites the file per job instead of appending, so a bigger file is not
+// the test: the file changing (mtime) and holding this bill is.
+const portStat = () => { try { const st = fs.statSync(PRINT_FILE); return { size: st.size, mtime: st.mtimeMs }; } catch (e) { return { size: 0, mtime: 0 }; } };
+const portText = () => { try { return fs.readFileSync(PRINT_FILE, 'latin1'); } catch (e) { return ''; } };
 const report = { at: new Date().toISOString(), cases: {} };
 fs.mkdirSync('shots', { recursive: true });
 const save = () => { try { fs.writeFileSync('print-states.json', JSON.stringify(report, null, 1)); } catch (e) {} };
@@ -111,7 +115,7 @@ async function runCase(name, setup, table) {
     out.before = await boardState(page);
     // One bill, one tap: the button the shop presses when a table is done. Time it from the
     // tap to the bill landing in Printed bills, and count the bytes that reached the printer.
-    const bytes0 = bytes();
+    const port0 = portStat();
     const t0 = Date.now();
     out.printCall = await page.evaluate(() => {
       try { saveBillAndPrint(); return 'saveBillAndPrint'; }
@@ -140,8 +144,12 @@ async function runCase(name, setup, table) {
       return { ok: false, cards: base || 0, fail: '', retry: '', timedOut: true };
     };
     const first = await waitFor(out.before.printedCards, 34000);
-    out.ms_to_paper = bytes() > bytes0 ? Date.now() - t0 : -1;
-    out.paper_bytes = Math.max(0, bytes() - bytes0);
+    const port1 = portStat();
+    const slip = portText();
+    out.paper_bytes = port1.size;
+    out.paper_changed = port1.mtime !== port0.mtime;
+    out.paper_has_table = /\b(D1|D2|D3|D4|D5)\b/.test(slip);
+    out.paper_head = slip.slice(0, 120).replace(/[^\x20-\x7e]/g, '.');
     out.ms_to_marked = first.ok ? Date.now() - t0 : -1;
     out.markedPrinted = !!first.ok;
     out.failureShown = first.fail || '';
@@ -155,14 +163,16 @@ async function runCase(name, setup, table) {
     try { await page.evaluate(() => { try { go('home'); } catch (e) {} }); } catch (e) {}
     await sleep(800);
     const base2 = (await boardState(page)).printedCards || 0;
-    const bytes1 = bytes();
+    const portB = portStat();
     const t1 = Date.now();
     out.secondBill = await takeBill(page, table2);
     out.secondCall = await page.evaluate(() => { try { saveBillAndPrint(); return 'saveBillAndPrint'; } catch (e) { try { saveAndPrintOrder(); return 'saveAndPrintOrder'; } catch (e2) { return String((e2 && e2.message) || e2); } } }).catch((e) => String(e).slice(0, 160));
     const second = await waitFor(base2, 34000);
     out.second_marked = !!second.ok;
     out.second_ms = second.ok ? Date.now() - t1 : -1;
-    out.second_paper_bytes = Math.max(0, bytes() - bytes1);
+    const portC = portStat();
+    out.second_paper_bytes = portC.size;
+    out.second_paper_changed = portC.mtime !== portB.mtime;
     out.second_fail = second.fail || '';
     await sleep(1200);
     out.afterSecond = await boardState(page);
@@ -244,9 +254,9 @@ report.pass = {
   error_shows_failure: !!er.failureShown,
   error_retry_offered: !!er.retryBtn,
   error_next_bill_says_so: er.second_marked === false && !!er.second_fail,
-  healthy_paper_bytes: (h.paper_bytes || 0) > 0,
+  healthy_paper_bytes: (h.paper_bytes || 0) > 0 && h.paper_changed === true && h.paper_has_table === true,
   healthy_second_timing: (h.second_ms || -1) > 0,
-  healthy_second_paper_bytes: (h.second_paper_bytes || 0) > 0,
+  healthy_second_paper_bytes: (h.second_paper_bytes || 0) > 0 && h.second_paper_changed === true,
   paused_bill_stays: (pz.after && pz.after.orders || 0) > 0,
   missing_not_marked: mi.markedPrinted === false,
   missing_bill_stays: (mi.after && mi.after.orders || 0) > 0,
@@ -258,7 +268,7 @@ save();
 console.log('PRINTSTATES ' + JSON.stringify(report).slice(0, 12000));
 console.log('::error title=PRINTSTATES::' + JSON.stringify({
   verdict: report.verdict, pass: report.pass,
-  healthy: { marked: h.markedPrinted, ms: h.ms_to_marked, bytes: h.paper_bytes, ms2: h.second_ms, bytes2: h.second_paper_bytes, def: h.defaultPrinter, printers: h.printers, defNow: h.defaultNow, jobs: h.jobsNow, portBytes: h.portBytes, wp: h.pagePrint && h.pagePrint.ok },
+  healthy: { marked: h.markedPrinted, ms: h.ms_to_marked, bytes: h.paper_bytes, changed: h.paper_changed, table: h.paper_has_table, head: h.paper_head, ms2: h.second_ms, bytes2: h.second_paper_bytes, changed2: h.second_paper_changed, def: h.defaultPrinter, printers: h.printers, wp: h.pagePrint && h.pagePrint.ok },
   paused: { marked: pz.markedPrinted, bytes: pz.paper_bytes, fail: pz.failureShown, def: pz.defaultPrinter },
   missing: { marked: mi.markedPrinted, fail: !!mi.failureShown, retry: mi.retryBtn, second: mi.second_marked, wp: mi.pagePrint && mi.pagePrint.ok, log: (mi.log || []).slice(-2) },
   error: { marked: er.markedPrinted, fail: !!er.failureShown, retry: er.retryBtn, second: er.second_marked, wp: er.pagePrint && er.pagePrint.ok, log: (er.log || []).slice(-3) },
