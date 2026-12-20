@@ -69,8 +69,11 @@ try {
   await setBusy('test bill open');
   await sleep(6000);
   // A visible sheet alone is not a bill/print/sync and must not stall update checks.
+  // The page bridge's ckPosState is fire-and-forget: it returns undefined on this build. What
+  // proves the sheet case is not its return value but that the call did not throw and that the
+  // check that follows is still answered - the pair with the bill case below is the guard.
   out.sheetSeen = await page.evaluate(async () => {
-    try { return await window.ckPosState(true, 'sheet'); }
+    try { await window.ckPosState(true, 'sheet'); return { ok: true, sent: true }; }
     catch (e) { return { ok: false, reason: String((e && e.message) || e) }; }
   });
   out.checkWhileSheet = await page.evaluate(async () => {
@@ -78,7 +81,7 @@ try {
   });
   // Exercise the same preload IPC method used by the live page, not the CSP-blocked loopback URL.
   out.busySeen = await page.evaluate(async () => {
-    try { return await window.ckPosState(true, 'test bill open'); }
+    try { await window.ckPosState(true, 'test bill open'); return { ok: true, sent: true }; }
     catch (e) { return { ok: false, reason: String((e && e.message) || e) }; }
   });
   out.checkWhileBusy = await page.evaluate(async () => {
