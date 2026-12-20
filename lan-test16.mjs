@@ -96,6 +96,28 @@ const launch = async (name, extraEnv, opts) => {
   page.setDefaultTimeout(20000);
   await page.waitForLoadState('domcontentloaded');
   await page.waitForTimeout(9000);
+  // This test prints bills, and the page writes every bill it prints to the shop's orders table.
+  // The shop code does not keep those rows off his board, so the shop's database is cut off here
+  // before the first print: the print path is what is being measured, not his books.
+  try {
+    await page.route('**/*', (route) => {
+      const u = String((route.request() && route.request().url()) || '');
+      if (/supabase\.(co|in|net)/i.test(u)) { out.shopWritesBlocked = (out.shopWritesBlocked || 0) + 1; return route.abort(); }
+      return route.continue();
+    });
+  } catch (e) { out.guardError = String((e && e.message) || e); }
+  try {
+    await page.evaluate(() => {
+      window.__ckBlockedWrites = 0;
+      const blocked = (u) => /supabase\.(co|in|net)/i.test(String(u || ''));
+      const of = window.fetch;
+      window.fetch = function (u, o) {
+        const url = String((u && u.url) || u);
+        if (blocked(url)) { window.__ckBlockedWrites += 1; return Promise.reject(new Error('the test does not write to the shop')); }
+        return of.apply(this, arguments);
+      };
+    });
+  } catch (e) { out.guardEvalError = String((e && e.message) || e); }
   if (await page.evaluate(() => !!document.querySelector('.ck-name-gate, #ckNameGate'))) {
     await page.locator('input').first().fill('Test Counter').catch(() => {});
     await page.getByRole('button', { name: /save name/i }).first().click().catch(() => {});
