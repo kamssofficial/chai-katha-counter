@@ -54,3 +54,17 @@ Reading the count: open `https://chaikathaapp.kamss.in/` in the signed-in browse
 for the total, and the same with `select('id,updated_at').order('updated_at',{ascending:false}).limit(3)`
 for the newest rows. The anon key in the page cannot read the table directly over REST (RLS), so
 the count has to come through the page's own session.
+
+## Where the staged change waits
+
+The proof harness is staged on `hold/shop-cutoff-proof`, a branch the workflow does not trigger on
+(`branches-ignore: ['hold/**']` under the push trigger). Nothing runs from it. Two commits are on
+that branch, and only these two:
+
+- `71d65b0` - `.github/workflows/candidate-056.yml`: pageproof gates on `proxyPort`, the upgrade
+ version is compared by prefix (`0.1.55*`) instead of an exact string, and the hold branch is kept
+ out of the push trigger.
+- `4fbd073` - `lan-test16.mjs`: the print test launches the app through the shop-cutoff proxy.
+
+To arm the matrix, merge those two commits into `chatgpt/shell-ipc-busy-gate` after the shop
+closes, then run count, run, count, and compare the two counts.
