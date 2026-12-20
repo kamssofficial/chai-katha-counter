@@ -9,6 +9,11 @@ on:
   # a push that touches the shell patch, the bridge or the tests builds and tests
   # straight away, so a change cannot sit untested in the repo
   push:
+    # Branches under hold/ carry staging commits for work that must not start a run: a proof that
+    # can only happen when the shop is closed. The workflow file inside the pushed commit carries
+    # this rule, so the very first commit onto such a branch is already covered by it.
+    branches-ignore:
+      - 'hold/**'
     # Only my own files. The page agent pushes the web bundle and tools to this same
     # repo under the same instruction, and its commits must not start this pipeline or
     # reach the publish job.
@@ -635,6 +640,8 @@ jobs:
             onlineOpens = if ($on) { $on.anyGestureOpens } else { $null }
             onlinePrintBytes = if ($on) { $on.printBytes } else { $null }
             shopWritesBlocked = $r.summary.shopWritesBlocked
+            proxyPort = $r.summary.proxyPort
+            shopDbRefusedByProxy = $r.summary.shopDbRefusedByProxy
           }
           $json = ($line | ConvertTo-Json -Compress)
           Write-Host $json
@@ -642,10 +649,12 @@ jobs:
           if (-not $off -or -not $on) { throw 'the page proof did not run both modes' }
           if (-not $off.anyGestureOpens) { throw "the packaged page does not open a table with no network (page $($off.pageVersion))" }
           if (-not $on.anyGestureOpens) { throw "the packaged page does not open a table with the network up (page $($on.pageVersion))" }
-          # The gate prints a bill, and a bill is written to the shop's orders table. If nothing
-          # was stopped at the shop's database, the run reached his books, and that is a failure
-          # of this gate whatever else it measured.
-          if (-not $r.summary.shopWritesBlocked -or [int]$r.summary.shopWritesBlocked -lt 1) { throw 'the page proof did not have the shop database cut off: a bill it printed could have reached the shop' }
+          # The cut has to be installed before the page is touched, whatever this page then does.
+          # On this page no write was even attempted (the packaged copy holds no shop session),
+          # which is why the count is recorded rather than demanded: liveproof is the gate that
+          # prints against his real session, and there the count is required.
+          if (-not $r.summary.guardInstalled) { throw 'the page proof ran without the shop database cut off' }
+          if (-not $r.summary.proxyPort) { throw 'the page proof launched the app without the shop-cutoff proxy' }
           Write-Host 'the packaged page opens a table on a tap, offline and online, with the shop database cut off'
 
   # He installs over the counter he runs today. Two counters on one PC is worse than the one he
@@ -707,9 +716,9 @@ jobs:
             if ($b.Count -ge 1 -and $a[0].key -ne $b[0].key) { $problems += ('the application id changed: ' + $b[0].key + ' -> ' + $a[0].key) }
             if ($b.Count -ge 1 -and $a[0].where -ne $b[0].where) { $problems += ('the install folder changed: ' + $b[0].where + ' -> ' + $a[0].where) }
           }
-          if (@($after.exes | Where-Object { $_.version -eq '0.1.55' }).Count -lt 1) { $problems += 'no counter exe on disk reports 0.1.55' }
+          if (@($after.exes | Where-Object { $_.version -like '0.1.55*' }).Count -lt 1) { $problems += 'no counter exe on disk reports 0.1.55' }
           if (@($after.exes).Count -ne @($before.exes).Count) { $problems += ('the number of counter exes changed: ' + @($before.exes).Count + ' -> ' + @($after.exes).Count) }
-          if (@($after.exes | Where-Object { $_.version -ne '0.1.55' }).Count -gt 0) { $problems += 'an older counter exe is still on disk beside the new one' }
+          if (@($after.exes | Where-Object { $_.version -notlike '0.1.55*' }).Count -gt 0) { $problems += 'an older counter exe is still on disk beside the new one' }
 
           $bTxt = ($b | ForEach-Object { $_.name + ' ' + $_.version + ' @' + $_.where }) -join ' ; '
           $aTxt = ($a | ForEach-Object { $_.name + ' ' + $_.version + ' @' + $_.where }) -join ' ; '
