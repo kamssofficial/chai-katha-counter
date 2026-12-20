@@ -113,6 +113,20 @@ jobs:
           rundll32 printui.dll,PrintUIEntry /y /n "CKTest"
           "CK_PRINT_FILE=$out" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "printer CKTest on $out"
+      - name: One counter, two runs
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\off-profile
+        run: |
+          # The warm run and the cold run must be the SAME counter: one profile folder, reached
+          # through two names, so the outage run starts from everything the online run left.
+          $root = $env:CK_PROFILE
+          New-Item -ItemType Directory -Force -Path "$root\p-shared" | Out-Null
+          foreach ($n in @('p-warm', 'p-cold')) {
+            if (Test-Path "$root\$n") { Remove-Item "$root\$n" -Recurse -Force }
+            New-Item -ItemType Junction -Path "$root\$n" -Target "$root\p-shared" | Out-Null
+            Write-Host ("$n -> " + (Get-Item "$root\$n").Target)
+          }
       - name: Warm it online, then prove it with the network cut
         shell: pwsh
         env:
