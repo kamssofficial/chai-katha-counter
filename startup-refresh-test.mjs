@@ -388,6 +388,9 @@ const run = async () => {
   const bWhileOpenHook = await waitRefresh(b.profile, feedHighVersion, 15000);
   const bVersionWhileOpen = await pageVersion(b.page);
   const bStateWhileOpen = await pageState(b.page);
+  // Counted here, before the bill is closed: this is the number of times the shell asked the
+  // feed while a bill was open. Counted after the close it would include the refresh itself.
+  const bHitsWhileOpen = feed.hits - bHitsBefore;
   const bClosed = await closeBill(b.page);
   const bDrive = await drive(b.app, b.profile, feedHighVersion, { waitMs: TICK_WAIT });
   await b.page.waitForTimeout(3000);
@@ -395,7 +398,7 @@ const run = async () => {
     name: 'bill-open-then-closed', packaged: packaged, feed: feedHighVersion, thresholdSec: IDLE,
     billOpenState: bOpen, refreshedWhileOpen: !!(bWhileOpen.line || bWhileOpenHook.line),
     whileOpenLine: bWhileOpen.line || bWhileOpenHook.line || '', hookWhileOpen: bHookOpen,
-    hitsWhileOpen: feed.hits - bHitsBefore,
+    hitsWhileOpen: bHitsWhileOpen,
     versionWhileOpen: bVersionWhileOpen, stateWhileOpen: bStateWhileOpen, billClosedState: bClosed,
     versionAfter: await pageVersion(b.page), servedAfter: await shellVersion().catch(() => ''),
   }, bDrive);
@@ -414,6 +417,7 @@ const run = async () => {
   const cWhileOpenHook = await waitRefresh(c.profile, feedHighVersion, 15000);
   const cVersionWhileOpen = await pageVersion(c.page);
   const cStateWhileOpen = await pageState(c.page);
+  const cHitsWhileOpen = feed.hits - cHitsBefore;
   const cClosed = await closeBill(c.page);
   const cDrive = await drive(c.app, c.profile, feedHighVersion, { waitMs: TICK_WAIT });
   await c.page.waitForTimeout(3000);
@@ -421,7 +425,7 @@ const run = async () => {
     name: 'zero-threshold-bill-open', packaged: packaged, feed: feedHighVersion, thresholdSec: 0,
     billOpenState: cOpen, refreshedWhileOpen: !!(cWhileOpen.line || cWhileOpenHook.line),
     whileOpenLine: cWhileOpen.line || cWhileOpenHook.line || '', hookWhileOpen: cHookOpen,
-    hitsWhileOpen: feed.hits - cHitsBefore,
+    hitsWhileOpen: cHitsWhileOpen,
     versionWhileOpen: cVersionWhileOpen, stateWhileOpen: cStateWhileOpen, billClosedState: cClosed,
     versionAfter: await pageVersion(c.page), servedAfter: await shellVersion().catch(() => ''),
   }, cDrive);
