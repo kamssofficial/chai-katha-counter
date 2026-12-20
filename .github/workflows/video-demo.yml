@@ -77,6 +77,18 @@ jobs:
           node walkthrough-demo.mjs
           if (Test-Path walkthrough.mp4) { Write-Host ("video: " + (Get-Item walkthrough.mp4).Length + " bytes") }
           if (Test-Path walkthrough.json) { Get-Content walkthrough.json -Raw | Write-Host }
+      - name: Keep the shell log
+        if: always()
+        shell: pwsh
+        run: |
+          $p = Join-Path $env:RUNNER_TEMP 'ck-demo-profile'
+          if (Test-Path $p) {
+            Get-ChildItem -Path $p -Recurse -Include *.log,*.txt -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host ("found " + $_.FullName + " " + $_.Length)
+              Copy-Item $_.FullName (Join-Path $env:GITHUB_WORKSPACE ("profile-" + $_.Name)) -Force
+            }
+          } else { Write-Host 'no profile dir' }
+          Get-ChildItem $env:GITHUB_WORKSPACE -Filter 'profile-*' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host ("kept " + $_.Name + " " + $_.Length) }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -85,6 +97,7 @@ jobs:
             walkthrough.mp4
             walkthrough.json
             preflight.png
+            profile-*
 
       - name: Publish the recording to a temporary release
         if: always()
@@ -97,4 +110,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { gh release create video-tmp --title 'Recording (temporary)' --notes 'temporary handover' --prerelease }
           gh release upload video-tmp walkthrough.mp4 --clobber
           if (Test-Path preflight.png) { gh release upload video-tmp preflight.png --clobber }
+          if (Test-Path walkthrough.json) { gh release upload video-tmp walkthrough.json --clobber }
+          Get-ChildItem -Filter 'profile-*' -ErrorAction SilentlyContinue | ForEach-Object { gh release upload video-tmp $_.FullName --clobber }
           Write-Host ('uploaded: ' + (Get-Item walkthrough.mp4).Length + ' bytes')
