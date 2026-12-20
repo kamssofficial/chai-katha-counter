@@ -300,8 +300,13 @@ try {
     await page.evaluate(() => { try { if (typeof S !== 'undefined' && S.view !== 'home') { if (typeof goHome === 'function') goHome(); else { S.view = 'home'; if (typeof render === 'function') render(); } } } catch (e) {} });
     await page.waitForTimeout(600);
     const spot = await page.evaluate(() => {
-      const nodes = Array.from(document.querySelectorAll('div,button,a,td,li'));
-      const cands = nodes.filter((n) => String((n.textContent || '')).trim() === 'D1');
+      const nodes = Array.from(document.querySelectorAll('div,button,a,td,li,span'));
+      // The card carries its table number plus a total or a badge, so exact text never matches.
+      // Take the smallest element whose text starts with the table number and stays short.
+      const cands = nodes.filter((n) => {
+        const t = String(n.textContent || '').replace(/\s+/g, ' ').trim();
+        return /^D1(\b|$)/.test(t) && t.length <= 24;
+      });
       let best = null, bestArea = Infinity;
       for (const n of cands) {
         const r = n.getBoundingClientRect();
