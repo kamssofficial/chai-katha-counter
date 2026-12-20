@@ -43,10 +43,10 @@ jobs:
           if (-not $app) { Write-Host '::error title=VIDEO::no counter exe after three attempts'; exit 1 }
           "CK_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host ("counter " + $app.VersionInfo.ProductVersion + " at " + $app.FullName)
-      - name: Try 1920x1080
+      - name: Set the screen size the counter is laid out for
         shell: pwsh
         run: |
-          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop; Write-Host 'resolution set to 1920x1080' }
+          try { Set-DisplayResolution -Width 1280 -Height 800 -Force -ErrorAction Stop; Write-Host 'resolution set to 1280x800' }
           catch { Write-Host ('Set-DisplayResolution did not work: ' + $_.Exception.Message) }
           Add-Type -AssemblyName System.Windows.Forms
           $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
