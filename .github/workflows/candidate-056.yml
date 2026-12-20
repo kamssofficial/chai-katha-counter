@@ -135,8 +135,11 @@ jobs:
           $setup = Get-ChildItem dist -Filter '*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $setup) { throw 'no installer in dist' }
           $h = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
-          Write-Host "installer $($setup.Name) $($setup.Length) bytes sha256 $h"
-          Write-Host ('::notice title=INSTALLER::name=' + $setup.Name + ' bytes=' + $setup.Length + ' sha256=' + $h)
+          $sig = Get-AuthenticodeSignature $setup.FullName
+          $signer = ''
+          try { if ($sig.SignerCertificate) { $signer = $sig.SignerCertificate.Subject } } catch (e) {}
+          Write-Host "installer $($setup.Name) $($setup.Length) bytes sha256 $h signature $($sig.Status) $signer"
+          Write-Host ('::notice title=INSTALLER::name=' + $setup.Name + ' bytes=' + $setup.Length + ' sha256=' + $h + ' signature=' + $sig.Status + ' signer=' + $signer)
       - uses: actions/upload-artifact@v4
         with:
           name: dist-new
@@ -632,6 +635,77 @@ jobs:
           if (-not $off.anyGestureOpens) { throw "the packaged page does not open a table with no network (page $($off.pageVersion))" }
           if (-not $on.anyGestureOpens) { throw "the packaged page does not open a table with the network up (page $($on.pageVersion))" }
           Write-Host 'the packaged page opens a table on a tap, offline and online'
+
+  # He installs over the counter he runs today. Two counters on one PC is worse than the one he
+  # has, so this proves the installer replaces 0.1.21 in place: one entry in Add or remove
+  # programs, the same install folder, the same application id, and the new version on disk.
+  upgrade:
+    needs: build-new
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-new
+          path: dist
+      - name: Install 0.1.21, then this build over it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $old = 'old-021.exe'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/kamssofficial/chai-katha-counter/releases/download/v0.1.21/Chai-Katha-Counter-Setup-0.1.21.exe' -OutFile $old
+          $o = Get-Item $old
+          if ($o.Length -lt 30000000) { throw "the 0.1.21 installer did not download ($($o.Length) bytes)" }
+          $p1 = Start-Process -FilePath (Resolve-Path $old).Path -ArgumentList '/S' -Wait -PassThru
+          Write-Host "0.1.21 installer exit $($p1.ExitCode)"
+          Start-Sleep -Seconds 12
+
+          function Snap {
+            $rows = @()
+            $paths = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+            foreach ($p in $paths) {
+              foreach ($u in @(Get-ItemProperty $p -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*Chai*' })) {
+                $rows += [pscustomobject]@{ name = [string]$u.DisplayName; version = [string]$u.DisplayVersion; where = [string]$u.InstallLocation; key = [string]$u.PSChildName }
+              }
+            }
+            $exes = @()
+            foreach ($e in @(Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'Uninstall*' -and $_.Name -like '*Chai*' })) {
+              $exes += [pscustomobject]@{ path = $e.FullName; version = [string]$e.VersionInfo.ProductVersion }
+            }
+            [pscustomobject]@{ entries = $rows; exes = $exes }
+          }
+
+          $before = Snap
+          Write-Host ('before: ' + ($before | ConvertTo-Json -Compress -Depth 5))
+
+          $setup = (Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1).FullName
+          $p2 = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          Write-Host "new installer exit $($p2.ExitCode)"
+          Start-Sleep -Seconds 12
+          $after = Snap
+          Write-Host ('after: ' + ($after | ConvertTo-Json -Compress -Depth 5))
+
+          $b = @($before.entries)
+          $a = @($after.entries)
+          $problems = @()
+          if ($b.Count -lt 1) { $problems += 'the 0.1.21 install left no entry in Add or remove programs' }
+          if ($a.Count -ne 1) { $problems += ('Add or remove programs holds ' + $a.Count + ' entries after the upgrade, not one') }
+          if ($a.Count -ge 1) {
+            if ($a[0].version -ne '0.1.55') { $problems += ('the entry says version ' + $a[0].version + ', not 0.1.55') }
+            if ($b.Count -ge 1 -and $a[0].key -ne $b[0].key) { $problems += ('the application id changed: ' + $b[0].key + ' -> ' + $a[0].key) }
+            if ($b.Count -ge 1 -and $a[0].where -ne $b[0].where) { $problems += ('the install folder changed: ' + $b[0].where + ' -> ' + $a[0].where) }
+          }
+          if (@($after.exes | Where-Object { $_.version -eq '0.1.55' }).Count -lt 1) { $problems += 'no counter exe on disk reports 0.1.55' }
+          if (@($after.exes).Count -ne @($before.exes).Count) { $problems += ('the number of counter exes changed: ' + @($before.exes).Count + ' -> ' + @($after.exes).Count) }
+          if (@($after.exes | Where-Object { $_.version -ne '0.1.55' }).Count -gt 0) { $problems += 'an older counter exe is still on disk beside the new one' }
+
+          $bTxt = ($b | ForEach-Object { $_.name + ' ' + $_.version + ' @' + $_.where }) -join ' ; '
+          $aTxt = ($a | ForEach-Object { $_.name + ' ' + $_.version + ' @' + $_.where }) -join ' ; '
+          $eTxt = (@($after.exes) | ForEach-Object { $_.path + ' ' + $_.version }) -join ' ; '
+          Write-Host ('::error title=UPGRADE::before=' + $bTxt + ' | after=' + $aTxt + ' | exes=' + $eTxt)
+          if ($problems.Count -gt 0) { throw ('the installer does not upgrade in place: ' + ($problems -join '; ')) }
+          Write-Host 'the installer replaces 0.1.21 in place: one entry, same folder, same application id'
+
 
   publish:
     needs: [updater, lan, liveproof, startuprefresh, pageproof]
