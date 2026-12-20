@@ -204,6 +204,31 @@ const resetHome = async () => {
   await hold(900);
 };
 
+// A fresh install opens on a modal that asks for a station name before the board can be used.
+// The take answers it once, with the name the app itself prefills, and nothing else is typed.
+const dismissSetup = async () => {
+  const dlg = await page.evaluate(() => {
+    const s2 = document.querySelector('.sheet.ckdlg, .ckdlg');
+    if (!s2) return null;
+    const inp = s2.querySelector('input');
+    return {
+      text: (s2.innerText || '').replace(/\s+/g, ' ').slice(0, 160),
+      buttons: [...s2.querySelectorAll('button')].map((b) => (b.innerText || '').trim()),
+      value: inp ? inp.value : '',
+    };
+  }).catch(() => null);
+  if (!dlg) return 'no dialog';
+  const name = process.env.CK_SETUP_NAME || dlg.value || '';
+  if (process.env.CK_SETUP_NAME) {
+    const inp = await page.$('.sheet.ckdlg input, .ckdlg input');
+    if (inp) { await inp.fill(name); await hold(300); }
+  }
+  await page.getByRole('button', { name: /save name/i }).click({ timeout: 6000 }).catch(() => {});
+  await hold(1500);
+  const after = await page.evaluate(() => !!document.querySelector('.sheet.ckdlg, .ckdlg')).catch(() => null);
+  return { dialog: dlg, answeredWith: name, stillOpen: after };
+};
+
 const tryClick = async (ms) => {
   try {
     await page.click('.grid.tables button', { timeout: ms || 5000 });
@@ -222,6 +247,27 @@ const ensureClickable = async () => {
   const sizes = [{ w: area.width, h: area.height }, { w: 1280, h: 800 }, { w: 1920, h: 1040 }, { w: 1100, h: 760 }]
     .filter((v, i, a) => a.findIndex((x) => x.w === v.w && x.h === v.h) === i);
   const tried = [];
+  // Everything needed to tell a page fault from a coordinate fault, if the click never lands.
+  const detail = await page.evaluate(() => {
+    const card = document.querySelector('.grid.tables button');
+    const desc = (n) => n ? (n.tagName.toLowerCase() + '#' + (n.id || '') + '.' + String(n.className || '').slice(0, 40)) : 'none';
+    if (!card) return 'no card';
+    const r = card.getBoundingClientRect();
+    const cx = Math.round(r.x + r.width / 2), cy = Math.round(r.y + r.height / 2);
+    const at = (x, y) => desc(document.elementFromPoint(x, y));
+    return {
+      card: card.outerHTML.slice(0, 500),
+      parent: card.parentElement ? card.parentElement.outerHTML.slice(0, 500) : 'none',
+      cardPE: getComputedStyle(card).pointerEvents,
+      parentPE: card.parentElement ? getComputedStyle(card.parentElement).pointerEvents : '',
+      box: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)],
+      at_centre: at(cx, cy),
+      at_left: at(cx - 4, cy), at_right: at(cx + 4, cy), at_up: at(cx, cy - 4), at_down: at(cx, cy + 4),
+      viewport: [window.innerWidth, window.innerHeight],
+      dpr: window.devicePixelRatio,
+      screen: [screen.width, screen.height],
+    };
+  }).catch((e) => 'detail failed ' + String(e && e.message));
   for (const sz of sizes) {
     await app.evaluate(({ BrowserWindow }, s2) => {
       const all = BrowserWindow.getAllWindows();
@@ -346,6 +392,7 @@ try {
     process.exit(0);
   }
 
+  out.setup = await dismissSetup();
   out.printers = await cmd({ op: 'printers' });
   out.clickable = await ensureClickable();
   if (!out.clickable.size) {
