@@ -1,0 +1,91 @@
+name: Does the counter open with no internet
+# Launches the real counter shell on a machine with the internet cut and the LAN left alone, and
+# writes down what the window shows. No clicks, no saves, nothing written anywhere.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run that holds the build artifact'
+        required: true
+      artifact:
+        description: 'Artifact name'
+        required: false
+        default: 'dist-new'
+permissions:
+  contents: write
+  actions: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Fetch the build
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: build
+      - name: Find the counter exe
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse build -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) {
+            $setup = Get-ChildItem -Recurse build -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'setup|install' } | Select-Object -First 1
+            if ($setup) {
+              & 7z x $setup.FullName '-oextracted' -y | Select-Object -Last 2 | Out-String | Write-Host
+              foreach ($a in (Get-ChildItem -Recurse extracted -Filter '*.7z' -ErrorAction SilentlyContinue)) { & 7z x $a.FullName '-oapp' -y | Select-Object -Last 2 | Out-String | Write-Host }
+            }
+            $exe = Get-ChildItem -Recurse build,app -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $exe) { Write-Host '::error title=OFFLINE::no app exe'; exit 1 }
+          "CK_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host ("exe " + $exe.FullName + " version " + $exe.VersionInfo.ProductVersion)
+      - name: ffmpeg
+        shell: pwsh
+        run: |
+          $v = $null
+          try { $v = (& ffmpeg -version 2>&1 | Select-Object -First 1) } catch {}
+          if (-not $v) { choco install ffmpeg -y --no-progress | Out-Host }
+      - name: Cut the internet, keep the LAN
+        shell: pwsh
+        run: |
+          ipconfig | Out-String | Write-Host
+          $gw = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1).NextHop
+          Write-Host ("default gateway before: " + $gw)
+          route delete 0.0.0.0 mask 0.0.0.0 2>&1 | Out-Host
+          Start-Sleep -Seconds 2
+          try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'https://chaikathaapp.kamss.in/' -TimeoutSec 10 -ErrorAction Stop; Write-Host ('INTERNET STILL UP: ' + $r.StatusCode) } catch { Write-Host ('internet down: ' + $_.Exception.Message) }
+          if ($gw) { $p = Test-Connection -ComputerName $gw -Count 2 -Quiet; Write-Host ('gateway still reachable on the LAN: ' + $p) }
+      - name: Probe the counter
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-offline-profile
+          CK_WATCHDOG_MS: '420000'
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+          node offline-probe.mjs
+          if (Test-Path offline.json) { Get-Content offline.json -Raw | Write-Host }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: offline
+          path: |
+            offline.json
+            offline.png
+            offline-shell.log
+      - name: Publish the probe
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view video-tmp *> $null
+          if ($LASTEXITCODE -ne 0) { gh release create video-tmp --title 'Recording (temporary)' --notes 'temporary handover' --prerelease }
+          foreach ($f in @('offline.json','offline.png','offline-shell.log')) { if (Test-Path $f) { gh release upload video-tmp $f --clobber } }
+          Write-Host 'published'
