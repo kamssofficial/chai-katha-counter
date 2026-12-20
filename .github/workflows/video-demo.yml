@@ -58,6 +58,11 @@ jobs:
           try { $v = (& ffmpeg -version 2>&1 | Select-Object -First 1) } catch {}
           if (-not $v) { choco install ffmpeg -y --no-progress | Out-Host }
           Write-Host ("ffmpeg: " + (& ffmpeg -version 2>&1 | Select-Object -First 1))
+      - name: Printers
+        shell: pwsh
+        run: |
+          try { Get-Printer | Select-Object Name,DriverName,PortName | Format-Table -AutoSize | Out-String | Write-Host } catch { Write-Host ('Get-Printer failed: ' + $_.Exception.Message) }
+          try { Get-Service Spooler | Select-Object Status | Out-String | Write-Host } catch {}
       - name: Record the walkthrough
         shell: pwsh
         env:
