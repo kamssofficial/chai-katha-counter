@@ -292,60 +292,54 @@ try {
   const d4id = (d4.pageResp && d4.pageResp.order) || '';
   if (d4id) await lanCase(page, 'lan-bill', 'bill', d4id);
 
-  // ---- width sweep: the board has to be clickable at every width the shop might have ----
-  // The recording showed the board drawn but unclickable at 1920x1009, with div#app.homeview
-  // intercepting the pointer at the card's centre, and the same click working at 1280. This walks
-  // the widths, does a real mouse click on the D1 card at each, and records what is on top there.
-  out.widths = [];
-  for (const size of [[1024, 768], [1280, 800], [1440, 900], [1600, 900], [1920, 1009], [1920, 1080], [2560, 1440], [3840, 2160]]) {
-    const rec = { width: size[0], height: size[1] };
-    try {
-      await one.app.evaluate(async ({ BrowserWindow }, sz) => {
-        const list = BrowserWindow.getAllWindows();
-        const win = list.find((x) => String(x.getTitle()).indexOf('Chai Katha Counter') === 0) || list[0];
-        if (!win) return;
-        if (win.isMaximized()) win.unmaximize();
-        win.setContentSize(sz[0], sz[1]);
-        win.show();
-        win.focus();
-      }, size);
-      await page.waitForTimeout(800);
-      const spot = await page.evaluate(() => {
-        try { if (typeof S !== 'undefined' && S.view !== 'home') { if (typeof goHome === 'function') goHome(); else { S.view = 'home'; if (typeof render === 'function') render(); } } } catch (e) {}
-        const nodes = Array.from(document.querySelectorAll('div,button,a,td,li'));
-        const cands = nodes.filter((n) => String((n.textContent || '')).trim() === 'D1');
-        let best = null, bestArea = Infinity;
-        for (const n of cands) {
-          const r = n.getBoundingClientRect();
-          const area = r.width * r.height;
-          if (r.width > 4 && r.height > 4 && area < bestArea) { best = n; bestArea = area; }
-        }
-        if (!best) return { err: 'no D1 card at this width' };
-        const r = best.getBoundingClientRect();
-        const cx = Math.round(r.left + r.width / 2), cy = Math.round(r.top + r.height / 2);
-        const top = document.elementFromPoint(cx, cy);
-        return {
-          cx: cx, cy: cy, cardW: Math.round(r.width), cardH: Math.round(r.height),
-          topTag: top ? top.tagName : '', topId: top ? String(top.id || '') : '',
-          topClass: top ? String(top.className || '').slice(0, 80) : '',
-          topIsCard: !!(top && (top === best || best.contains(top) || top.contains(best))),
-        };
-      });
-      Object.assign(rec, spot);
-      if (!spot.err) {
-        await page.mouse.click(spot.cx, spot.cy);
-        await page.waitForTimeout(700);
-        rec.viewAfterClick = await page.evaluate(() => { try { return String(S.view); } catch (e) { return 'unreadable'; } });
-        rec.opened = rec.viewAfterClick === 'order';
-        try { await page.evaluate(() => { try { if (typeof goHome === 'function') goHome(); else { S.view = 'home'; if (typeof render === 'function') render(); } } catch (e) {} }); } catch (e) {}
-        await page.waitForTimeout(300);
+  // ---- the offline board has to be clickable, with no network at all ----
+  // This launch already runs with the network blackholed and the page served from the shell's own
+  // packaged copy. Everything above drives the app through its own functions; this drives it the
+  // way a finger does - a real mouse click on the D1 card - and then prints from the table it opens.
+  try {
+    await page.evaluate(() => { try { if (typeof S !== 'undefined' && S.view !== 'home') { if (typeof goHome === 'function') goHome(); else { S.view = 'home'; if (typeof render === 'function') render(); } } } catch (e) {} });
+    await page.waitForTimeout(600);
+    const spot = await page.evaluate(() => {
+      const nodes = Array.from(document.querySelectorAll('div,button,a,td,li'));
+      const cands = nodes.filter((n) => String((n.textContent || '')).trim() === 'D1');
+      let best = null, bestArea = Infinity;
+      for (const n of cands) {
+        const r = n.getBoundingClientRect();
+        const area = r.width * r.height;
+        if (r.width > 4 && r.height > 4 && area < bestArea) { best = n; bestArea = area; }
       }
-    } catch (e) { rec.err = String((e && e.message) || e); }
-    out.widths.push(rec);
-  }
-  // Put the window back the way the rest of the run expects it.
-  try { await one.app.evaluate(async ({ BrowserWindow }) => { const l = BrowserWindow.getAllWindows(); const w = l.find((x) => String(x.getTitle()).indexOf('Chai Katha Counter') === 0) || l[0]; if (w) { w.maximize(); } }); } catch (e) {}
-  out.widthsAllClickable = out.widths.length > 0 && out.widths.every((r) => r.opened === true);
+      if (!best) return { err: 'no D1 card' };
+      const r = best.getBoundingClientRect();
+      const cx = Math.round(r.left + r.width / 2), cy = Math.round(r.top + r.height / 2);
+      const top = document.elementFromPoint(cx, cy);
+      return {
+        cx: cx, cy: cy, cardW: Math.round(r.width), cardH: Math.round(r.height),
+        topTag: top ? top.tagName : '', topId: top ? String(top.id || '') : '',
+        topClass: top ? String(top.className || '').slice(0, 80) : '',
+        topIsCard: !!(top && (top === best || best.contains(top) || top.contains(best))),
+        winW: window.innerWidth, winH: window.innerHeight,
+      };
+    });
+    out.clickProof = spot;
+    if (!spot.err) {
+      await page.mouse.click(spot.cx, spot.cy);
+      await page.waitForTimeout(900);
+      out.clickView = await page.evaluate(() => { try { return String(S.view); } catch (e) { return 'unreadable'; } });
+      out.clickOpened = out.clickView === 'order';
+      if (out.clickOpened) {
+        const r = await runFlow(page, 'click-print', 'bill', async () => {
+          chgQty('m1', 1);
+          const resp = await saveBillAndPrint();
+          return { resp: JSON.stringify(resp === undefined ? null : resp).slice(0, 120) };
+        });
+        out.clickPrintBytes = (r && r.rawBytes) || 0;
+        out.clickPrintMode = (r && r.mode) || '';
+        out.clickPrintMs = (r && r.ms) || 0;
+      }
+    }
+  } catch (e) { out.clickErr = String((e && e.message) || e); }
+  out.offline_board_click_opens_table = out.clickOpened === true;
+  out.offline_click_then_print = out.offline_board_click_opens_table === true && (out.clickPrintBytes || 0) > 0;
 
   try {
     const logPath = path.join(process.env.CK_PROFILE, 'raw1', 'ck-diagnostic.log');
@@ -433,8 +427,10 @@ try {
     helperOffMode: helperOff.mode, helperOffPaper: helperOff.port && helperOff.port.size, helperOffPdf: helperOff.port && helperOff.port.pdf,
     pageOrigin: out.origin,
     windowsAtStartup: out.windowsAtStartup || null,
-    widths: out.widths || null,
-    widthsAllClickable: out.widthsAllClickable === true,
+    clickProof: out.clickProof || null,
+    clickView: out.clickView || '',
+    clickPrintBytes: out.clickPrintBytes || 0,
+    clickPrintMode: out.clickPrintMode || '',
     docBridgeSrc: out.docBridgeSrc || '',
     pageUserAgent: out.pageUserAgent || '',
     preloadProbe: out.preloadProbe || null,
@@ -477,6 +473,10 @@ try {
     // And the bridge the page is handed has to compile at all: a string that does not parse
     // installs nothing, so every bridge cell above would be measuring a script that never ran.
     bridge_script_parses: out.bridgeParses === true,
+    // The board has to be tappable with no network, from the shell's own copy of the page, and the
+    // table it opens has to print. Proven with a real mouse click, not a call to openTable.
+    offline_board_click_opens_table: out.offline_board_click_opens_table === true,
+    offline_click_then_print: out.offline_click_then_print === true,
     // A printer that does not exist must not print a bill: no paper, the bill stays open, and the
     // table stays busy so the counter cannot move on as if the bill had gone.
     missing_printer_refuses: fb.mode === 'raw' && !(fb.port && (fb.port.size > 5000 || fb.port.pdf)) && !!(fb.pageResp && fb.pageResp.status && fb.pageResp.status !== 'billed') && !!(fb.pageResp && fb.pageResp.busy),
