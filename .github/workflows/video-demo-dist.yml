@@ -33,9 +33,17 @@ jobs:
       - name: Find the counter exe
         shell: pwsh
         run: |
-          Get-ChildItem -Recurse build -Filter '*.exe' | Select-Object FullName,Length | Format-Table -AutoSize | Out-String | Write-Host
+          Get-ChildItem -Recurse build | Select-Object FullName,Length | Format-Table -AutoSize | Out-String | Tee-Object -FilePath build-tree.txt | Write-Host
           $exe = Get-ChildItem -Recurse build -Filter 'Chai Katha Counter.exe' | Select-Object -First 1
-          if (-not $exe) { $exe = Get-ChildItem -Recurse build -Filter '*.exe' | Where-Object { $_.Name -notmatch 'unins|setup|install' } | Select-Object -First 1 }
+          if (-not $exe) {
+            Get-ChildItem -Recurse build -Filter '*.zip' | ForEach-Object {
+              $d = Join-Path $env:GITHUB_WORKSPACE ('unz-' + $_.BaseName)
+              Write-Host ('expanding ' + $_.FullName + ' -> ' + $d)
+              try { Expand-Archive -Path $_.FullName -DestinationPath $d -Force -ErrorAction Stop } catch { Write-Host ('expand failed: ' + $_.Exception.Message) }
+            }
+            $exe = Get-ChildItem -Recurse build,unz-* -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $exe) { $exe = Get-ChildItem -Recurse build,unz-* -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'unins|setup|install' } | Select-Object -First 1 }
           if (-not $exe) { Write-Host '::error title=VIDEO::no app exe in the artifact'; exit 1 }
           "CK_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host ("exe " + $exe.FullName + " version " + $exe.VersionInfo.ProductVersion)
@@ -107,6 +115,7 @@ jobs:
             walkthrough.json
             preflight.png
             profile-*
+            build-tree.txt
 
       - name: Publish the recording to a temporary release
         if: always()
