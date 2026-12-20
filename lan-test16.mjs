@@ -545,6 +545,23 @@ try {
     billSlipDate: billDate ? new Date(billDate).toISOString() : 'unreadable',
     billZeroMoney: zeroMoney,
   };
+  // An empty bill must be refused at the source: no bytes at the printer, and the refusal comes
+  // back to the page with a reason. An order with no items is seeded for the table, then the page's
+  // own print request is made for it - the same route the Print button uses.
+  let emptyRefusal = null;
+  try {
+    const seeded = await seed(page, { id: 'empty-1', num: 99, type: 'table', ref: 'D1', status: 'new', waiter: 'Test Waiter', dev: 'test',
+      items: [], discount: 0, note: '', createdAt: NOW, updatedAt: NOW, savedAt: NOW });
+    const before = size();
+    const t0 = Date.now();
+    const resp = await j('POST', '/ck/print', { id: 'empty-1', kind: 'bill' });
+    const ms = Date.now() - t0;
+    await sleep(2500);
+    emptyRefusal = { seed: seeded, ms: ms, resp: resp, portBytes: size() - before, dumpBytes: readDump().size };
+    console.log('EMPTYBILL ' + JSON.stringify({ ok: resp && resp.ok, printed: resp && resp.printed, empty: resp && resp.data && resp.data.empty,
+      reason: (resp && resp.data && (resp.data.error || resp.data.reason)) || '', portBytes: emptyRefusal.portBytes, dumpBytes: emptyRefusal.dumpBytes }));
+  } catch (e) { emptyRefusal = { error: String((e && e.message) || e) }; console.log('EMPTYBILL error ' + emptyRefusal.error); }
+  out.emptyBill = emptyRefusal;
   out.pass = {
     // The offline case, and named for it: this page is served by the shell with the network
     // blackholed, so its origin is the shell's own server and its CSP 'self' is that server. It
@@ -571,6 +588,10 @@ try {
     lan_end_to_end_under_600ms: lan.ms > 0 && lan.ms < 600,
     page_prints_under_1000ms: kot.ms > 0 && kot.ms < 1000 && counter.ms > 0 && counter.ms < 1000,
     no_empty_slip: slips.every((c) => (c.slip && c.slip.size > 0)),
+    // Both halves, because either alone is a check that cannot fail: the shell refused it, and
+    // nothing reached the printer or the dump.
+    empty_bill_is_refused: !!(emptyRefusal && emptyRefusal.resp && emptyRefusal.resp.data && emptyRefusal.resp.data.ok === false && emptyRefusal.resp.data.empty === true),
+    empty_bill_writes_no_bytes: !!(emptyRefusal && emptyRefusal.portBytes === 0 && emptyRefusal.dumpBytes === 0),
     // The document bridge is gone, and this cell keeps it gone. If a later change hands the page
     // ckPrintDoc again, the packaged print goes back onto the document path and dies at the print
     // gate - which is exactly the failure that removed it. The live origin is checked in
