@@ -471,6 +471,18 @@ try {
     return (await state()).view;
   });
 
+  // What the text-only printer actually received, before and after the print.
+  const slip = 'C:\\ck-print\\bill.txt';
+  const slipInfo = () => {
+    try {
+      if (!fs.existsSync(slip)) return { bytes: 0, first: '', exists: false };
+      const b = fs.readFileSync(slip);
+      const t = b.toString('utf8');
+      try { fs.copyFileSync(slip, 'print-slip.txt'); } catch (e) {}
+      return { bytes: b.length, first: t.split(/\r?\n/)[0].slice(0, 120), exists: true, lines: t.split(/\r?\n/).length };
+    } catch (e) { return { error: String(e && e.message) }; }
+  };
+  out.slipBefore = slipInfo();
   await step('print the bill', async () => {
     const t = await tap(/Print \(F8\)|^Print/i, 'Print', 3200, 'button');
     // A print to a virtual printer can raise a save dialog on this machine; if one is up, take
@@ -479,6 +491,7 @@ try {
     await hold(2200);
     return { clicked: t, state: await state() };
   });
+  out.slipAfter = slipInfo();
   await hold(2600);
 
   await step('back to the tables', async () => {
