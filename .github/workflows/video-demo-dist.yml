@@ -1,0 +1,106 @@
+name: Record the counter walkthrough (candidate dist)
+# Records the desktop app on a runner with real input and a visible pointer, using a candidate
+# build downloaded as an artifact - no installer, so the installer crash cannot get in the way.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run that holds the build artifact'
+        required: true
+      artifact:
+        description: 'Artifact name'
+        required: false
+        default: 'dist-new'
+permissions:
+  contents: write
+  actions: read
+jobs:
+  record:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Fetch the candidate build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh run download ${{ inputs.run_id }} -n ${{ inputs.artifact }} -D build
+          Get-ChildItem -Recurse build -Filter '*.exe' | Select-Object FullName,Length | Format-Table -AutoSize | Out-String | Write-Host
+          $exe = Get-ChildItem -Recurse build -Filter 'Chai Katha Counter.exe' | Select-Object -First 1
+          if (-not $exe) { $exe = Get-ChildItem -Recurse build -Filter '*.exe' | Where-Object { $_.Name -notmatch 'unins|setup|install' } | Select-Object -First 1 }
+          if (-not $exe) { Write-Host '::error title=VIDEO::no app exe in the artifact'; exit 1 }
+          "CK_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host ("exe " + $exe.FullName + " version " + $exe.VersionInfo.ProductVersion)
+      - name: Set the screen size the counter is laid out for
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1280 -Height 800 -Force -ErrorAction Stop; Write-Host 'resolution set to 1280x800' }
+          catch { Write-Host ('Set-DisplayResolution did not work: ' + $_.Exception.Message) }
+          Add-Type -AssemblyName System.Windows.Forms
+          $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host ('screen now: ' + $s.Width + 'x' + $s.Height)
+      - name: ffmpeg
+        shell: pwsh
+        run: |
+          $v = $null
+          try { $v = (& ffmpeg -version 2>&1 | Select-Object -First 1) } catch {}
+          if (-not $v) { choco install ffmpeg -y --no-progress | Out-Host }
+          Write-Host ("ffmpeg: " + (& ffmpeg -version 2>&1 | Select-Object -First 1))
+      - name: Printers
+        shell: pwsh
+        run: |
+          try { Get-Printer | Select-Object Name,DriverName,PortName | Format-Table -AutoSize | Out-String | Write-Host } catch { Write-Host ('Get-Printer failed: ' + $_.Exception.Message) }
+          try { Get-Service Spooler | Select-Object Status | Out-String | Write-Host } catch {}
+      - name: Record the walkthrough
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-demo-profile
+          CK_VIDEO_OUT: ${{ github.workspace }}\walkthrough.mp4
+          CK_WATCHDOG_MS: '1500000'
+          CK_TABLES: ${{ inputs.tables }}
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+          node walkthrough-demo.mjs
+          if (Test-Path walkthrough.mp4) { Write-Host ("video: " + (Get-Item walkthrough.mp4).Length + " bytes") }
+          if (Test-Path walkthrough.json) { Get-Content walkthrough.json -Raw | Write-Host }
+      - name: Keep the shell log
+        if: always()
+        shell: pwsh
+        run: |
+          $p = Join-Path $env:RUNNER_TEMP 'ck-demo-profile'
+          if (Test-Path $p) {
+            Get-ChildItem -Path $p -Recurse -Include *.log,*.txt -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host ("found " + $_.FullName + " " + $_.Length)
+              Copy-Item $_.FullName (Join-Path $env:GITHUB_WORKSPACE ("profile-" + $_.Name)) -Force
+            }
+          } else { Write-Host 'no profile dir' }
+          Get-ChildItem $env:GITHUB_WORKSPACE -Filter 'profile-*' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host ("kept " + $_.Name + " " + $_.Length) }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: walkthrough
+          path: |
+            walkthrough.mp4
+            walkthrough.json
+            preflight.png
+            profile-*
+
+      - name: Publish the recording to a temporary release
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if (-not (Test-Path walkthrough.mp4) -and -not (Test-Path preflight.png)) { Write-Host 'nothing to publish'; exit 0 }
+          gh release view video-tmp *> $null
+          if ($LASTEXITCODE -ne 0) { gh release create video-tmp --title 'Recording (temporary)' --notes 'temporary handover' --prerelease }
+          if (Test-Path walkthrough.mp4) { gh release upload video-tmp walkthrough.mp4 --clobber }
+          if (Test-Path preflight.png) { gh release upload video-tmp preflight.png --clobber }
+          if (Test-Path walkthrough.json) { gh release upload video-tmp walkthrough.json --clobber }
+          Get-ChildItem -Filter 'profile-*' -ErrorAction SilentlyContinue | ForEach-Object { gh release upload video-tmp $_.FullName --clobber }
+          Write-Host ('uploaded: ' + (Get-Item walkthrough.mp4).Length + ' bytes')
