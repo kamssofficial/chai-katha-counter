@@ -9,7 +9,7 @@
 // lan-test16.mjs is the offline case and is named offline for that reason.
 import { _electron as electron } from 'playwright';
 import fs from 'fs';
-import { requireShopCutoff, installShopCutoff } from './shop-cutoff.mjs';
+import { requireShopCutoff, installShopCutoff, startShopCutoffProxy } from './shop-cutoff.mjs';
 requireShopCutoff();
 
 const EXE = process.env.CK_EXE;
@@ -130,14 +130,17 @@ const guard = async (page, counter) => {
 // Open the build the way the counter opens it, on the live site over the network.
 const launch = async (extraEnv) => {
   const env = Object.assign({}, process.env, { CK_URL: LIVE_URL }, extraEnv || {});
-  const app = await electron.launch({ executablePath: EXE, args: ['--no-sandbox'], env: env, timeout: 150000 });
+  // Outside the app, before it starts: the page host goes through, the shop's database does not.
+  // If the proxy does not come up, no window is opened.
+  const cut = await startShopCutoffProxy();
+  const app = await electron.launch({ executablePath: EXE, args: ['--no-sandbox', '--proxy-server=127.0.0.1:' + cut.port], env: env, timeout: 150000 });
   const page = await app.firstWindow({ timeout: 150000 });
   page.setDefaultTimeout(30000);
   await page.waitForLoadState('domcontentloaded');
   await sleep(18000);
   const counter = { blocked: 0 };
   await installShopCutoff(page, counter);
-  return { app: app, page: page, guard: counter };
+  return { app: app, page: page, guard: counter, cut: cut };
 };
 
 // The bill the shop makes: a table, two teas, then the page's own Save and print. What the page
@@ -286,7 +289,7 @@ try {
   const live = await billFromThePage(page);
   const liveAnswer = rawAnswer(live.flow);
   const liveSpooler = spoolerWord(liveAnswer);
-  out.guardLive = Object.assign({}, one.guard, { fetchBlocked: await page.evaluate(() => window.__ckBlockedWrites || 0) });
+  out.guardLive = Object.assign({}, one.guard, { proxyPort: one.cut && one.cut.port, proxyBlocked: (one.cut && one.cut.state && one.cut.state.blocked) || 0, fetchBlocked: await page.evaluate(() => window.__ckBlockedWrites || 0) });
   out.liveBill = { origin: live.flow.origin, seeded: live.flow.seeded, cart: live.flow.cart, err: live.flow.err, resp: live.flow.resp, slip: live.dump.size, paper: live.port.size, asked: (live.flow.seen && live.flow.seen.prints) || [], docs: (live.flow.seen && live.flow.seen.docs) || [], spooler: liveSpooler };
   out.rawEvidence = liveSpooler.has
     ? 'spooler verdict: took ' + liveSpooler.written + ' of ' + liveSpooler.bytes + ' bytes, job ' + (liveSpooler.printed ? 'printed' : (liveSpooler.queued ? 'still queued ' + liveSpooler.state : 'state ' + liveSpooler.state))
@@ -338,7 +341,7 @@ try {
     const p = diagPath();
     out.helperOffDiag = p ? fs.readFileSync(p, 'utf8').split(/\r?\n/).filter(function (l) { return /print|doc|slip|raw/i.test(l); }).slice(-25).map(function (l) { return l.slice(0, 220); }) : ['no diag file'];
   } catch (e) { out.helperOffDiag = ['diag unreadable: ' + String((e && e.message) || e)]; }
-  out.guardOff = Object.assign({}, two.guard, { fetchBlocked: await two.page.evaluate(() => window.__ckBlockedWrites || 0) });
+  out.guardOff = Object.assign({}, two.guard, { proxyPort: two.cut && two.cut.port, proxyBlocked: (two.cut && two.cut.state && two.cut.state.blocked) || 0, fetchBlocked: await two.page.evaluate(() => window.__ckBlockedWrites || 0) });
   out.helperOffBill = { origin: off.flow.origin, seeded: off.flow.seeded, cart: off.flow.cart, err: off.flow.err, resp: off.flow.resp, status: off.flow.status, slip: off.dump.size, paper: off.port.size, pdf: off.port.pdf, asked: (off.flow.seen && off.flow.seen.prints) || [], docs: (off.flow.seen && off.flow.seen.docs) || [], docLines: offDocLines };
   try { await Promise.race([two.app.close(), sleep(10000)]); } catch (e) {}
 
@@ -375,6 +378,9 @@ try {
     live_helper_unavailable_prints: off.flow.origin === LIVE_ORIGIN && !!((off.port.size > 5000) || off.port.pdf) && offDocLines.length > 0 && String(off.flow.resp || '') === 'true' && String(off.flow.status || '') === 'billed',
     // The shop's database was asked for and refused, on both passes. A run where nothing tried to
     // reach it would prove nothing about the guard, so the count has to be there.
+    // The cut is a proxy the app is launched behind, so a run without it cannot happen: both
+    // passes must have one, and the page must have been reachable through it.
+    shop_db_cut_off: !!(out.guardLive.proxyPort && out.guardOff.proxyPort),
     live_shop_writes_blocked: (out.guardLive.blocked + out.guardOff.blocked) > 0,
   };
   out.pass = { all: Object.values(checks).every(Boolean), checks };
