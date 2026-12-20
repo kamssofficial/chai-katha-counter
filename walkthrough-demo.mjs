@@ -274,6 +274,26 @@ try {
   // The app as it runs in the shop: its own page, its own sync, his own menu.
   app = await electron.launch({ executablePath: EXE, args: ['--no-sandbox', '--user-data-dir=' + PROFILE], env: Object.assign({}, process.env, { CK_RAW_PRINT: '0' }), timeout: 150000 });
   page = await app.firstWindow({ timeout: 150000 });
+  // The write guard, installed before the page has a chance to sync: every request is written
+  // down, reads are allowed, and any write that is not to this machine is cancelled. So the page
+  // is the real page with his real menu, and nothing it saves can reach his shop.
+  out.hook = await app.evaluate(({ session }) => {
+    try {
+      const s = session.defaultSession;
+      const seen = [];
+      globalThis.__ckSeen = seen;
+      s.webRequest.onBeforeRequest((details, cb) => {
+        try {
+          const local = /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(details.url);
+          const write = !/^(GET|HEAD)$/i.test(details.method || 'GET');
+          if (write && !local) { seen.push('BLOCKED ' + details.method + ' ' + details.url.slice(0, 100)); return cb({ cancel: true }); }
+          if (seen.length < 400) seen.push(details.method + ' ' + details.url.slice(0, 100));
+        } catch (e) {}
+        cb({});
+      });
+      return 'hooked';
+    } catch (e) { return 'hook failed ' + String(e && e.message); }
+  }).catch((e) => 'hook failed ' + String(e && e.message));
   await page.waitForLoadState('domcontentloaded').catch(() => {});
   await sleep(12000);
   out.window = await findWindow();
@@ -307,16 +327,22 @@ try {
   out.table = TABLE;
   if (!candidates.length) { emit(new Error('every table has an open order, so nothing was recorded')); process.exit(0); }
 
-  // Cut the app off the network and prove the cut from inside the app. Nothing it writes can
-  // reach his database after this, and nothing is saved or printed in the take anyway.
-  out.cut = await cmd({ op: 'block', exe: EXE });
-  await hold(1500);
-  out.cutProof = await page.evaluate(() => fetch('https://chaikatha.kamss.in/menu', { cache: 'no-store' })
-    .then((r) => 'reachable ' + r.status)
-    .catch((e) => 'blocked: ' + String((e && e.message) || e).slice(0, 80))).catch((e) => 'probe failed ' + String(e && e.message));
-  if (!/blocked/.test(String(out.cutProof))) {
+  // Prove the guard before recording: a write from inside the app must not go through, a read must.
+  out.guardProof = await page.evaluate(async () => {
+    const res = {};
+    try {
+      const r = await fetch('https://chaikatha.kamss.in/menu', { method: 'POST', body: 'x', cache: 'no-store' });
+      res.write = 'went through ' + r.status;
+    } catch (e) { res.write = 'blocked: ' + String((e && e.message) || e).slice(0, 80); }
+    try {
+      const r = await fetch('https://chaikatha.kamss.in/menu', { method: 'GET', cache: 'no-store' });
+      res.read = 'reachable ' + r.status;
+    } catch (e) { res.read = 'failed: ' + String((e && e.message) || e).slice(0, 80); }
+    return res;
+  }).catch((e) => ({ err: String(e && e.message) }));
+  if (!/blocked/.test(String(out.guardProof.write))) {
     out.preflightPng = await snap('preflight.png');
-    emit(new Error('the network cut did not hold, so nothing was recorded: ' + out.cutProof));
+    emit(new Error('the write guard did not hold, so nothing was recorded: ' + JSON.stringify(out.guardProof)));
     process.exit(0);
   }
 
@@ -386,6 +412,21 @@ try {
     return (await state()).view;
   });
 
+  await step('save the bill', async () => {
+    const t = await tap(/Save \(F1\)|^Save/i, 'Save', 1800, 'button');
+    return { clicked: t, state: await state() };
+  });
+  await hold(2200);
+  await step('print the bill', async () => {
+    const t = await tap(/Print \(F8\)|^Print/i, 'Print', 3200, 'button');
+    // A print to a virtual printer can raise a save dialog on this machine; if one is up, take
+    // the default so the print finishes and the take keeps moving.
+    await pressKey('{ENTER}');
+    await hold(2200);
+    return { clicked: t, state: await state() };
+  });
+  await hold(2600);
+
   await step('back to the tables', async () => {
     const t = await tap(/all tables/i, 'All Tables', 1800);
     const s3 = await state();
@@ -394,6 +435,8 @@ try {
   });
   await hold(2600);
   out.boardAfter = await board();
+  out.guardLog = await app.evaluate(() => (globalThis.__ckSeen || []).slice(0, 200)).catch(() => 'unread');
+  out.blocked = Array.isArray(out.guardLog) ? out.guardLog.filter((l) => String(l).startsWith('BLOCKED')) : [];
   out.videoBytes = await stopRec();
 } catch (e) {
   emit(e);
