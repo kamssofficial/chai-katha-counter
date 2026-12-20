@@ -105,7 +105,7 @@ const updater = `    const SAFE_JS = ` + "`" + `(async()=>{try{
       return 'idle';}catch(e){return 'err'}})()` + "`" + `;
     let lastIdleReload = 0, watchBusy = false;
     const ckIdleAndPageSafe = async () => {
-      if (!ckPosBusy.reported || ckPosBusy.busy) return false;
+      const pageBusy = globalThis.__ckPosBusy;\n      if (!pageBusy || !pageBusy.reported || pageBusy.busy) return false;
       if (globalThis.__ckLedgerOpen && globalThis.__ckLedgerOpen()) return false;
       const needIdle = process.env.CK_IDLE_SEC !== undefined ? Number(process.env.CK_IDLE_SEC) : 180;
       try { if (require('electron').powerMonitor.getSystemIdleTime() < needIdle) return false; } catch (e) { return false; }
@@ -172,7 +172,7 @@ main = main.slice(0, safeAt) + updater + main.slice(safeEnd + 2);
 // ---- invariants: build must fail if this stops being packaged-first or safe ----
 must(main.includes("ckDiag('counter page is the packaged page: '"), 'packaged-first startup did not apply');
 must(main.includes('const ckRefreshPackagedPage = async () =>'), 'live page refresh routine missing');
-must(main.includes("if (!ckPosBusy.reported || ckPosBusy.busy) return false;"), 'refresh can proceed without an explicit idle page report');
+must(main.includes("const pageBusy = globalThis.__ckPosBusy;") && main.includes("if (!pageBusy || !pageBusy.reported || pageBusy.busy) return false;"), 'refresh does not require an explicit idle page report');
 must(main.includes('const stagedVersion = ckSiteVersionAt(stage);'), 'downloaded page version is not validated');
 must(main.includes('SITE_DIR = finalDir;'), 'validated staged page is not activated');
 must(main.includes('await ckFreshReload(\'idle packaged-page refresh to \' + ckSiteVersion);'), 'active page is not reloaded after refresh');
