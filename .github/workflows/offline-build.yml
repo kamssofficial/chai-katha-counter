@@ -91,7 +91,14 @@ jobs:
           $setup = (Get-ChildItem dist -Filter '*Setup*.exe' | Select-Object -First 1).FullName
           if (-not $setup) { throw 'no installer in the artifact' }
           Write-Host ("installing " + $setup)
-          Start-Process -FilePath $setup -ArgumentList '/S' -Wait
+          # A one-click installer launches the app when it finishes, and -Wait would then sit on
+          # that app for the life of the job. Wait for the installer itself, then close the copy
+          # it started so the proof starts its own.
+          $inst = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru
+          $null = $inst.WaitForExit(240000)
+          Start-Sleep -Seconds 6
+          Get-Process -Name 'Chai Katha Counter Offline' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
           $app = $null
           for ($i = 0; $i -lt 45 -and -not $app; $i++) {
             Start-Sleep -Seconds 2
