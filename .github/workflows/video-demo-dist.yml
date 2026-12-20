@@ -34,16 +34,33 @@ jobs:
         shell: pwsh
         run: |
           Get-ChildItem -Recurse build | Select-Object FullName,Length | Format-Table -AutoSize | Out-String | Tee-Object -FilePath build-tree.txt | Write-Host
-          $exe = Get-ChildItem -Recurse build -Filter 'Chai Katha Counter.exe' | Select-Object -First 1
+          $exe = Get-ChildItem -Recurse build -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          # any file that is really a zip gets expanded, whatever it is called
           if (-not $exe) {
-            Get-ChildItem -Recurse build -Filter '*.zip' | ForEach-Object {
-              $d = Join-Path $env:GITHUB_WORKSPACE ('unz-' + $_.BaseName)
-              Write-Host ('expanding ' + $_.FullName + ' -> ' + $d)
-              try { Expand-Archive -Path $_.FullName -DestinationPath $d -Force -ErrorAction Stop } catch { Write-Host ('expand failed: ' + $_.Exception.Message) }
+            foreach ($f in (Get-ChildItem -Recurse build -File)) {
+              try {
+                $fs = [System.IO.File]::OpenRead($f.FullName); $b = New-Object byte[] 4; [void]$fs.Read($b, 0, 4); $fs.Close()
+                if ($b[0] -eq 0x50 -and $b[1] -eq 0x4B) {
+                  $d = Join-Path $env:GITHUB_WORKSPACE ('unz-' + [System.IO.Path]::GetFileNameWithoutExtension($f.Name))
+                  Write-Host ('zip ' + $f.FullName + ' -> ' + $d)
+                  try { Expand-Archive -Path $f.FullName -DestinationPath $d -Force -ErrorAction Stop } catch { Write-Host ('expand failed: ' + $_.Exception.Message) }
+                }
+              } catch {}
             }
             $exe = Get-ChildItem -Recurse build,unz-* -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           }
-          if (-not $exe) { $exe = Get-ChildItem -Recurse build,unz-* -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'unins|setup|install' } | Select-Object -First 1 }
+          # an installer can be opened without running it
+          if (-not $exe) {
+            $setup = Get-ChildItem -Recurse build,unz-* -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'setup|install' } | Select-Object -First 1
+            if ($setup) {
+              $d = Join-Path $env:GITHUB_WORKSPACE 'extracted'
+              Write-Host ('7z ' + $setup.FullName + ' -> ' + $d)
+              try { & 7z x $setup.FullName ('-o' + $d) -y | Select-Object -Last 5 | Out-String | Write-Host } catch { Write-Host ('7z failed: ' + $_.Exception.Message) }
+              $exe = Get-ChildItem -Recurse $d -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+              if (-not $exe) { $exe = Get-ChildItem -Recurse $d -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'unins|setup|install' } | Select-Object -First 1 }
+            }
+          }
+          Get-ChildItem -Recurse build,unz-*,extracted -ErrorAction SilentlyContinue | Select-Object FullName,Length | Format-Table -AutoSize | Out-String | Add-Content -Path build-tree.txt
           if (-not $exe) { Write-Host '::error title=VIDEO::no app exe in the artifact'; exit 1 }
           "CK_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host ("exe " + $exe.FullName + " version " + $exe.VersionInfo.ProductVersion)
@@ -129,5 +146,6 @@ jobs:
           if (Test-Path walkthrough.mp4) { gh release upload video-tmp walkthrough.mp4 --clobber }
           if (Test-Path preflight.png) { gh release upload video-tmp preflight.png --clobber }
           if (Test-Path walkthrough.json) { gh release upload video-tmp walkthrough.json --clobber }
+          if (Test-Path build-tree.txt) { gh release upload video-tmp build-tree.txt --clobber }
           Get-ChildItem -Filter 'profile-*' -ErrorAction SilentlyContinue | ForEach-Object { gh release upload video-tmp $_.FullName --clobber }
           Write-Host ('uploaded: ' + (Get-Item walkthrough.mp4).Length + ' bytes')
