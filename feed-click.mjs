@@ -47,6 +47,29 @@ async function runMode(mode) {
     page.setDefaultTimeout(20000);
     await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(11000);
+    // The page writes every bill it prints to the shop's orders table, and the shop code does not
+    // keep it off his board. This gate prints, so the shop's database is cut off first: nothing
+    // this run does can reach his books.
+    r.blocked = 0;
+    try {
+      await page.route('**/*', (route) => {
+        const u = String((route.request() && route.request().url()) || '');
+        if (/supabase\.(co|in|net)/i.test(u)) { r.blocked += 1; return route.abort(); }
+        return route.continue();
+      });
+    } catch (e) { r.guardError = String((e && e.message) || e); }
+    try {
+      await page.evaluate(() => {
+        window.__ckBlockedWrites = 0;
+        const blocked = (u) => /supabase\.(co|in|net)/i.test(String(u || ''));
+        const of = window.fetch;
+        window.fetch = function (u, o) {
+          const url = String((u && u.url) || u);
+          if (blocked(url)) { window.__ckBlockedWrites += 1; return Promise.reject(new Error('the test does not write to the shop')); }
+          return of.apply(this, arguments);
+        };
+      });
+    } catch (e) { r.guardEvalError = String((e && e.message) || e); }
 
     const gateState = () => page.evaluate(() => {
       // The naming dialog is a sheet (#sheetRoot .sheet.ckdlg) and the page marks the state with a
@@ -166,6 +189,7 @@ async function runMode(mode) {
       offlineOpens: !!off.anyGestureOpens,
       onlineOpens: !!on.anyGestureOpens,
       onlinePrintBytes: on.printBytes || 0,
+      shopWritesBlocked: (on.blocked || 0) + (off.blocked || 0),
     };
     emit();
   } catch (e) { emit(e); }
