@@ -104,55 +104,68 @@ async function runCase(name, setup, table) {
     // The shell prints to the default printer, so the test printer must be the only one.
     out.printers = await onlyTestPrinter();
     out.defaultPrinter = await setDefaultPrinter();
-    out.before = await boardState(page);
     out.cart = await takeBill(page, table);
-    out.saveCall = await page.evaluate(() => { try { saveBill(); return 'saved'; } catch (e) { try { saveBillAndPrint(); return 'saved+printed'; } catch (e2) { return String((e2 && e2.message) || e2); } } }).catch((e) => String(e).slice(0, 160));
-    let orderId = '';
-    for (let i = 0; i < 40 && !orderId; i++) {
-      orderId = await page.evaluate(() => { const o = (S.orders || [])[0]; return (o && (o.billId || o.id)) || ''; }).catch(() => '');
-      if (!orderId) await sleep(250);
-    }
-    out.orderId = orderId;
     try { await page.evaluate(() => { try { go('home'); } catch (e) {} }); } catch (e) {}
-    await sleep(1200);
+    await sleep(1000);
     out.before = await boardState(page);
+    // One bill, one tap: the button the shop presses when a table is done. Time it from the
+    // tap to the bill landing in Printed bills, and count the bytes that reached the printer.
     const bytes0 = bytes();
     const t0 = Date.now();
-    // the one-tap reprint on the printed-bills card: the path the shop actually uses
-    out.printCall = await page.evaluate((id) => {
-      try { reprintBill(id); return 'reprintBill'; }
+    out.printCall = await page.evaluate(() => {
+      try { saveBillAndPrint(); return 'saveBillAndPrint'; }
       catch (e) {
-        try { printBill(id); return 'printBill'; }
+        try { saveAndPrintOrder(); return 'saveAndPrintOrder'; }
         catch (e2) { return String((e2 && e2.message) || e2); }
       }
-    }, orderId).catch((e) => String(e).slice(0, 160));
-    let marked = false;
-    let failure = '';
-    const deadline = Date.now() + 34000;
-    while (Date.now() < deadline) {
-      const st = await page.evaluate(() => {
-        const grid = document.getElementById('ckPrintedGrid');
-        const el = document.querySelector('.ckfailmsg');
-        return {
-          cards: document.querySelectorAll('#ckPrintedGrid [data-ckbill]').length,
-          html: grid ? grid.innerHTML : '',
-          fail: el ? (el.innerText || '').replace(/\s+/g, ' ').slice(0, 160) : '',
-          retry: [...document.querySelectorAll('.ckfailmsg button')].map((b) => (b.innerText || '').trim()).join('|'),
-        };
-      }).catch(() => null);
-      if (st) {
-        if (st.cards > (out.before.printedCards || 0) || (st.html && out.orderId && st.html.includes(out.orderId))) { marked = true; out.failPanel = st.fail; break; }
-        if (st.fail) { failure = st.fail; out.retryBtn = st.retry; break; }
+    }).catch((e) => String(e).slice(0, 160));
+    const waitFor = async (base, budgetMs) => {
+      const deadline = Date.now() + budgetMs;
+      while (Date.now() < deadline) {
+        const st = await page.evaluate(() => {
+          const el = document.querySelector('.ckfailmsg');
+          return {
+            cards: document.querySelectorAll('#ckPrintedGrid [data-ckbill]').length,
+            fail: el ? (el.innerText || '').replace(/\s+/g, ' ').slice(0, 160) : '',
+            retry: [...document.querySelectorAll('.ckfailmsg button')].map((b) => (b.innerText || '').trim()).join('|'),
+          };
+        }).catch(() => null);
+        if (st) {
+          if (st.cards > (base || 0)) return { ok: true, cards: st.cards, fail: st.fail, retry: st.retry };
+          if (st.fail) return { ok: false, cards: st.cards, fail: st.fail, retry: st.retry };
+        }
+        await sleep(250);
       }
-      await sleep(300);
-    }
+      return { ok: false, cards: base || 0, fail: '', retry: '', timedOut: true };
+    };
+    const first = await waitFor(out.before.printedCards, 34000);
     out.ms_to_paper = bytes() > bytes0 ? Date.now() - t0 : -1;
     out.paper_bytes = bytes() - bytes0;
-    await sleep(2000);
+    out.ms_to_marked = first.ok ? Date.now() - t0 : -1;
+    out.markedPrinted = !!first.ok;
+    out.failureShown = first.fail || '';
+    out.retryBtn = first.retry || '';
+    await sleep(1500);
     out.after = await boardState(page);
-    out.markedPrinted = marked || out.after.printedCards > (out.before.printedCards || 0);
-    out.failureShown = failure || out.after.failMsg || '';
-    out.ms_to_marked = marked ? Date.now() - t0 : -1;
+    await page.screenshot({ path: 'shots/print-' + name + '.png' }).catch(() => {});
+    // A second bill on another table, timed the same way: a failed bill must not block the next
+    // one, and a healthy printer gives the second timing on the same run.
+    const table2 = table === 'D1' ? 'D2' : 'D1';
+    try { await page.evaluate(() => { try { go('home'); } catch (e) {} }); } catch (e) {}
+    await sleep(800);
+    const base2 = (await boardState(page)).printedCards || 0;
+    const bytes1 = bytes();
+    const t1 = Date.now();
+    out.secondBill = await takeBill(page, table2);
+    out.secondCall = await page.evaluate(() => { try { saveBillAndPrint(); return 'saveBillAndPrint'; } catch (e) { try { saveAndPrintOrder(); return 'saveAndPrintOrder'; } catch (e2) { return String((e2 && e2.message) || e2); } } }).catch((e) => String(e).slice(0, 160));
+    const second = await waitFor(base2, 34000);
+    out.second_marked = !!second.ok;
+    out.second_ms = second.ok ? Date.now() - t1 : -1;
+    out.second_paper_bytes = bytes() - bytes1;
+    out.second_fail = second.fail || '';
+    await sleep(1200);
+    out.afterSecond = await boardState(page);
+    await page.screenshot({ path: 'shots/print-' + name + '-second.png' }).catch(() => {});
     out.pagePrint = await page.evaluate(async () => {
       const before = { ok: window.__ckPrintOk, at: Date.now() };
       try { window.print(); } catch (e) { return { error: String((e && e.message) || e) }; }
@@ -213,15 +226,22 @@ const er = report.cases.error || {};
 report.pass = {
   healthy_prints: !!h.markedPrinted,
   healthy_window_print_ok: !!(h.pagePrint && h.pagePrint.ok === true),
-  paused_window_print_false: !!(pz.pagePrint && pz.pagePrint.ok === false),
+  // The runner's file-port printer drains a paused queue, so a paused printer cannot be made
+  // to hold a job here. What matters is that the answer is never a silent success: either the
+  // paper really went (marked) or the page says it did not print.
+  paused_not_silent: pz.markedPrinted ? (pz.paper_bytes || 0) > 0 : !!pz.failureShown,
   missing_window_print_false: !!(mi.pagePrint && mi.pagePrint.ok === false),
   error_window_print_false: !!(er.pagePrint && er.pagePrint.ok === false),
-  paused_shows_failure: !!pz.failureShown,
-  paused_retry_offered: !!pz.retryBtn,
+  missing_shows_failure: !!mi.failureShown,
+  missing_retry_offered: !!mi.retryBtn,
+  missing_next_bill_works: mi.second_marked === true,
+  error_shows_failure: !!er.failureShown,
+  error_retry_offered: !!er.retryBtn,
+  error_next_bill_works: er.second_marked === true,
   healthy_paper_bytes: (h.paper_bytes || 0) > 0,
-  paused_not_marked: pz.markedPrinted === false,
+  healthy_second_timing: (h.second_ms || -1) > 0,
+  healthy_second_paper_bytes: (h.second_paper_bytes || 0) > 0,
   paused_bill_stays: (pz.after && pz.after.orders || 0) > 0,
-  paused_does_not_block: (pz.afterSecond && pz.afterSecond.orders || 0) > (pz.after && pz.after.orders || 0),
   missing_not_marked: mi.markedPrinted === false,
   missing_bill_stays: (mi.after && mi.after.orders || 0) > 0,
   error_not_marked: er.markedPrinted === false,
@@ -232,9 +252,9 @@ save();
 console.log('PRINTSTATES ' + JSON.stringify(report).slice(0, 12000));
 console.log('::error title=PRINTSTATES::' + JSON.stringify({
   verdict: report.verdict, pass: report.pass,
-  healthy: { marked: h.markedPrinted, paper: h.paper_bytes, ms_to_paper: h.ms_to_paper, ms_to_marked: h.ms_to_marked, windowPrint: h.pagePrint, after: h.after },
-  paused: { marked: pz.markedPrinted, windowPrint: pz.pagePrint, after: pz.after, second: pz.afterSecond, log: pz.log },
-  missing: { marked: mi.markedPrinted, windowPrint: mi.pagePrint, after: mi.after },
-  error: { marked: er.markedPrinted, windowPrint: er.pagePrint, after: er.after, log: er.log },
+  healthy: { marked: h.markedPrinted, paper: h.paper_bytes, ms_to_paper: h.ms_to_paper, ms_to_marked: h.ms_to_marked, second_ms: h.second_ms, second_paper: h.second_paper_bytes, second_marked: h.second_marked, windowPrint: h.pagePrint, after: h.after },
+  paused: { marked: pz.markedPrinted, fail: pz.failureShown, retry: pz.retryBtn, second_marked: pz.second_marked, second_fail: pz.second_fail, windowPrint: pz.pagePrint, after: pz.after, log: pz.log },
+  missing: { marked: mi.markedPrinted, fail: mi.failureShown, retry: mi.retryBtn, second_marked: mi.second_marked, second_fail: mi.second_fail, windowPrint: mi.pagePrint, after: mi.after },
+  error: { marked: er.markedPrinted, fail: er.failureShown, retry: er.retryBtn, second_marked: er.second_marked, second_fail: er.second_fail, windowPrint: er.pagePrint, after: er.after, log: er.log },
 }).slice(0, 14000));
 setTimeout(() => process.exit(0), 500);
