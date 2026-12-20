@@ -73,7 +73,7 @@ jobs:
         run: |
           # Fail fast: pwsh keeps going after a failed command, and a patch that dies here must
           # stop the build. A build that ships an unpatched file is worse than a red run.
-          foreach ($p in 24..31) {
+          foreach ($p in 24..32) {
             node "lan-patch$p.mjs"
             if ($LASTEXITCODE -ne 0) { throw "lan-patch$p.mjs failed with exit code $LASTEXITCODE" }
           }
@@ -303,11 +303,12 @@ jobs:
           $r = Get-Content update-panel-report.json -Raw | ConvertFrom-Json
           if ($r.fatal) { throw ("the panel test did not finish: " + $r.fatal) }
           if (-not $r.pass) { throw 'the panel test wrote no verdict' }
-          $want = @('bridge_exposes_check','bridge_exposes_install','install_refuses_when_nothing_ready','check_answers','check_names_the_feed_version','check_refused_while_busy','check_not_refused_for_nonblocking_sheet')
+          $want = @('bridge_exposes_check','bridge_exposes_install','install_refuses_when_nothing_ready','check_answers','check_names_the_feed_version','check_refused_while_busy','check_not_refused_for_nonblocking_sheet','update_check_newer_says_downloading','update_check_current_says_latest','update_check_unreachable_says_could_not_check','update_check_three_messages_differ')
           $bad = @()
           foreach ($k in $want) { if (-not $r.pass.PSObject.Properties[$k] -or -not $r.pass.$k) { $bad += $k } }
           Write-Host ("panel: " + ($r.summary | ConvertTo-Json -Compress -Depth 6))
           Write-Host ('::error title=PANELNUMBERS::' + ($r.summary | ConvertTo-Json -Compress -Depth 6))
+          if ($r.messages) { Write-Host ('::notice title=PANELSTATES::' + ($r.messages | ConvertTo-Json -Compress -Depth 4)) }
           if ($bad.Count -gt 0) { throw ("update panel gate failed: " + ($bad -join ', ')) }
           Write-Host 'Settings can ask for a check and for an install'
       - name: Print file size at the end
