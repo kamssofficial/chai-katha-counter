@@ -14,7 +14,10 @@ module.exports = `(function(){
     // The document bridge is for the packaged loopback page only. The live
     // origin keeps its window.print override because its CSP blocks loopback fetches.
     var shellBase = String(window.__ckShellBase || '');
-    if (/^http:\/\/127\\.0\\.0\\.1(?::\\d+)?$/.test(shellBase)) {
+    var shellUrl = null;
+    try { shellUrl = new URL(shellBase); } catch (e) {}
+    if (shellUrl && shellUrl.protocol === 'http:' && shellUrl.hostname === '127.0.0.1' &&
+        !shellUrl.username && !shellUrl.password && shellUrl.pathname === '/' && !shellUrl.search && !shellUrl.hash) {
       window.ckPrintDoc = function(html){
         try{
           return fetch(shellBase + '/ck/printdoc', { method:'POST', headers:{'content-type':'text/html; charset=utf-8'}, body:String(html||'') })
