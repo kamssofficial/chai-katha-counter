@@ -4,10 +4,6 @@ name: Record the counter walkthrough (demo shop)
 # seeded from a fixture. Nothing real can appear and nothing is written anywhere.
 on:
   workflow_dispatch:
-    inputs:
-      run_id:
-        description: 'Run id that holds the dist-new artifact'
-        required: true
       tables:
         description: 'Comma separated table names to use'
         required: false
@@ -24,27 +20,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist-new
-          path: dist-new
-          run-id: ${{ inputs.run_id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Install the candidate
+      - name: Install the counter
         shell: pwsh
         run: |
-          $setup = (Get-ChildItem dist-new -Filter '*.exe' | Select-Object -First 1).FullName
-          if (-not $setup) { Write-Host '::error title=VIDEO::no installer in the artifact'; exit 1 }
-          Write-Host ("installing " + $setup + " (" + (Get-Item $setup).Length + " bytes)")
+          $url = 'https://github.com/kamssofficial/chai-katha-counter/releases/download/v0.1.54/Chai-Katha-Counter-Setup-0.1.54.exe'
+          $setup = Join-Path $env:RUNNER_TEMP 'counter-setup.exe'
+          $ok = $false
+          for ($try = 1; $try -le 3 -and -not $ok; $try++) {
+            try { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $setup -ErrorAction Stop } catch { Write-Host ("download try ${try}: " + $_.Exception.Message) }
+            if ((Test-Path $setup) -and ((Get-Item $setup).Length -gt 50000000)) { $ok = $true } else { Start-Sleep -Seconds 5 }
+          }
+          if (-not $ok) { Write-Host '::error title=VIDEO::installer did not download'; exit 1 }
           $app = $null
           for ($try = 1; $try -le 3 -and -not $app; $try++) {
-            $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru -ErrorAction SilentlyContinue
-            Write-Host ("attempt ${try}: installer exit " + $(if ($p) { $p.ExitCode } else { 'no process' }))
-            for ($i = 0; $i -lt 45 -and -not $app; $i++) {
+            $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -ErrorAction SilentlyContinue
+            if ($p) { $p | Wait-Process -Timeout 240 -ErrorAction SilentlyContinue; if (-not $p.HasExited) { Write-Host 'installer still running, stopping it'; $p | Stop-Process -Force -ErrorAction SilentlyContinue } ; Write-Host ("attempt ${try}: installer exit " + $p.ExitCode) }
+            for ($i = 0; $i -lt 30 -and -not $app; $i++) {
               Start-Sleep -Seconds 2
               $app = Get-ChildItem "$env:LOCALAPPDATA\Programs","C:\Program Files","C:\Program Files (x86)" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
             }
-            if (-not $app) { Start-Sleep -Seconds 5 }
           }
           if (-not $app) { Write-Host '::error title=VIDEO::no counter exe after three attempts'; exit 1 }
           "CK_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
