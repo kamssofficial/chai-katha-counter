@@ -22,7 +22,9 @@ let bridge = read('pagebridge.js');
 const oldRelativePrint = "fetch('/ck/printdoc'";
 const shellAddressedPrint = "fetch((window.__ckShellBase || '') + '/ck/printdoc'";
 const guardedShellBasePrint = "fetch(shellBase + '/ck/printdoc'";
-must(bridge.includes(oldRelativePrint) || bridge.includes(shellAddressedPrint) || bridge.includes(guardedShellBasePrint), 'the printdoc post is not where it was');
+// The document print post has since been removed from the bridge by decision. If it is ever
+// present again it must be shell-addressed; its absence is not a fault here.
+const hadPrintPost = bridge.includes(oldRelativePrint) || bridge.includes(shellAddressedPrint) || bridge.includes(guardedShellBasePrint);
 
 if (!bridge.includes('window.__ckShellBase =')) {
   bridge = bridge.replace(
@@ -39,6 +41,7 @@ if (bridge.includes(oldRelativePrint)) {
 }
 bridge = bridge.split("fetch((window.__ckShellBase || '') + '/ck/printdoc'").join("fetch((window.__ckShellBase || '') + '/ck/printdoc'");
 must(!bridge.includes("fetch('/ck/printdoc'"), 'the printdoc post is still relative');
+void hadPrintPost;
 must(bridge.includes('window.ckPosState') || bridge.includes("fetch((window.__ckShellBase || '') + '/ck/pos-state'"), 'neither the IPC busy report nor the shell-addressed legacy busy post is present');
 
 // ---- 2. the shell answers the preflight and names the origin ---------------------
@@ -71,7 +74,7 @@ if (!main.includes('Access-Control-Allow-Origin')) {
 must(main.includes("res.setHeader('Access-Control-Allow-Origin'"), 'the CORS header did not apply');
 must(main.includes("req.method === 'OPTIONS'"), 'the preflight answer did not apply');
 must(bridge.includes('window.__ckShellBase =') && bridge.includes(SHELL), 'the bridge shell address is missing');
-must(bridge.includes(shellAddressedPrint) || bridge.includes(guardedShellBasePrint), 'the printdoc post is not addressed to the shell');
+if (hadPrintPost) must(bridge.includes(shellAddressedPrint) || bridge.includes(guardedShellBasePrint), 'the printdoc post is not addressed to the shell');
 must(bridge.includes('window.ckPosState') || bridge.includes("fetch((window.__ckShellBase || '') + '/ck/pos-state'"), 'the POS busy report is missing');
 
 write('main.js', main);

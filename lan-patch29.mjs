@@ -93,15 +93,7 @@ if (!pre.includes('window.ckPosState')) {
   ].join('\n');
 }
 
-// ---- 3. bridge reports bill/print/sync and retains the packaged document bridge ----
-must(bridge.includes('window.ckPrintDoc = function(html){'), 'the packaged document-print function is missing');
-must(bridge.includes("fetch(shellBase + '/ck/printdoc'"), 'the document bridge does not post to the shell base');
-// The bridge must offer the document post only to the packaged loopback origin. Either shape
-// counts: a regex over the base string, or URL parsing of it. Both refuse a live origin, so
-// the check is the restriction, not the spelling.
-const regexGuard = bridge.includes("if (/^http:\\/\\/127\\.0\\.0\\.1(?::\\\\d+)?$/.test(shellBase))");
-const urlGuard = bridge.includes('new URL(shellBase)') && bridge.includes("shellUrl.hostname === '127.0.0.1'") && bridge.includes("shellUrl.protocol === 'http:'");
-must(regexGuard || urlGuard, 'the document bridge is not restricted to the packaged loopback origin');
+// ---- 3. bridge reports bill/print/sync; it must not offer the document bridge ----
 
 
 const pollOld = "fetch((window.__ckShellBase || '') + '/ck/pos-state', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ busy: !!why, why: why }) }).catch(function(){});";
@@ -127,7 +119,9 @@ must(main.includes('busyFor >= 60 * 60 * 1000'), 'the one-hour update-check cap 
 must(main.includes('/(bill|print|sync)/i.test(String(b.why || \'\'))'), 'the updater does not filter non-blocking UI states');
 must(pre.includes('window.ckPosState'), 'the preload did not expose the busy IPC channel');
 must(!printDocAssignment.test(pre), 'preload still defines the document print function');
-must(printDocAssignment.test(bridge), 'pagebridge does not define the packaged document print function');
+// The document bridge is removed by decision: window.print through the shell's gate is the only
+// path that has ever put bytes on the printer port. The page bridge must not define it again.
+must(!printDocAssignment.test(bridge), 'pagebridge defines the removed document print function');
 must(bridge.includes("return 'bill';"), 'active bill/cart states are not classified as bill activity');
 
 write('main.js', main);

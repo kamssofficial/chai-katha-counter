@@ -1,32 +1,19 @@
 // Injected into the counter page by main.js after it loads.
 //
-// Why this exists: the page prints its receipt document by calling
-// window.ckPrintDoc(html) when the shell offers it, and otherwise falls back to
-// window.print(), which prints the whole counter page through the print
-// stylesheet - a full A4 raster that takes seconds. The preload bridge that was
-// supposed to offer it did not load in the shipped build, so the shell offers it
-// from here instead: same origin as the page, a POST to the shell's own local
-// server, which works with no internet at all.
+// It carries the page-side helpers only. It deliberately does not define
+// window.ckPrintDoc: that document bridge was removed because window.print through
+// the shell's print gate is the only path that has ever put bytes on the printer
+// port, while the document post failed on both origins once the bridge installed.
+// Do not restore it.
 module.exports = `(function(){
   try{
     if (window.__ckPageBridge) return 'already';
     window.__ckPageBridge = true;
-    // The document bridge is for the packaged loopback page only. The live
-    // origin keeps its window.print override because its CSP blocks loopback fetches.
+    // 0.1.55: the page is the live site now, so a relative /ck/ path is the website, not the
+    // shell. Name the shell's address; it is loopback and allowed from a secure page.
+    window.__ckShellBase = 'http://127.0.0.1:41739';
+    // No window.ckPrintDoc here, on any origin: see the note at the top of this file.
     var shellBase = String(window.__ckShellBase || '');
-    var shellUrl = null;
-    try { shellUrl = new URL(shellBase); } catch (e) {}
-    if (shellUrl && shellUrl.protocol === 'http:' && shellUrl.hostname === '127.0.0.1' &&
-        !shellUrl.username && !shellUrl.password && shellUrl.pathname === '/' && !shellUrl.search && !shellUrl.hash &&
-        window.location && window.location.origin === shellUrl.origin) {
-      window.ckPrintDoc = function(html){
-        try{
-          return fetch(shellBase + '/ck/printdoc', { method:'POST', headers:{'content-type':'text/html; charset=utf-8'}, body:String(html||'') })
-            .then(function(r){ return r.json(); })
-            .catch(function(e){ return { ok:false, reason:'post failed: '+String((e&&e.message)||e) }; });
-        }catch(e){ return Promise.resolve({ ok:false, reason:'no fetch' }); }
-      };
-    }
     // Sizes of the pieces of the receipt document, so a large document can be
     // explained instead of guessed at.
     window.__ckDocStats = function(){
@@ -45,8 +32,8 @@ module.exports = `(function(){
     window.__ckBusyWhy = function(){
       try{
         if (typeof S === 'undefined') return 'no-state';
-        if (S.view !== 'home' || S.editOrderId || S.pendingPick || S.printedEdit) return 'view';
-        if (Object.values(S.cart || {}).some(function(x){ return x && x.qty > 0; })) return 'cart';
+        if (S.view !== 'home' || S.editOrderId || S.pendingPick || S.printedEdit) return 'bill';
+        if (Object.values(S.cart || {}).some(function(x){ return x && x.qty > 0; })) return 'bill';
         if (typeof pendingPrints !== 'undefined' && pendingPrints) return 'printing';
         return '';
       }catch(e){ return 'err'; }
