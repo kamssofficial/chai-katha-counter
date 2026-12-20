@@ -104,9 +104,10 @@ async function runCase(name, setup, table) {
     // The shell prints to the default printer, so the test printer must be the only one.
     out.printers = await onlyTestPrinter();
     out.defaultPrinter = await setDefaultPrinter();
-    out.cart = await takeBill(page, table);
+    // Fill the cart after going home: leaving the table screen after filling it drops the draft.
     try { await page.evaluate(() => { try { go('home'); } catch (e) {} }); } catch (e) {}
     await sleep(1000);
+    out.cart = await takeBill(page, table);
     out.before = await boardState(page);
     // One bill, one tap: the button the shop presses when a table is done. Time it from the
     // tap to the bill landing in Printed bills, and count the bytes that reached the printer.
@@ -140,7 +141,7 @@ async function runCase(name, setup, table) {
     };
     const first = await waitFor(out.before.printedCards, 34000);
     out.ms_to_paper = bytes() > bytes0 ? Date.now() - t0 : -1;
-    out.paper_bytes = bytes() - bytes0;
+    out.paper_bytes = Math.max(0, bytes() - bytes0);
     out.ms_to_marked = first.ok ? Date.now() - t0 : -1;
     out.markedPrinted = !!first.ok;
     out.failureShown = first.fail || '';
@@ -161,7 +162,7 @@ async function runCase(name, setup, table) {
     const second = await waitFor(base2, 34000);
     out.second_marked = !!second.ok;
     out.second_ms = second.ok ? Date.now() - t1 : -1;
-    out.second_paper_bytes = bytes() - bytes1;
+    out.second_paper_bytes = Math.max(0, bytes() - bytes1);
     out.second_fail = second.fail || '';
     await sleep(1200);
     out.afterSecond = await boardState(page);
