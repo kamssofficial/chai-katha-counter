@@ -33,7 +33,9 @@ main = main.replace('function ckServeSite() {', iconFn + 'function ckServeSite()
 
 // Version validation is shared by the packaged page and every downloaded candidate.
 const siteFns = [
-"const CK_LIVE_BASE = 'https://chaikathaapp.kamss.in/';",
+"// The live origin the refresh reads. Overridable only so the gate can point it at a local",
+"// feed it controls; the shop never sets CK_LIVE_BASE and the default is the real site.",
+"const CK_LIVE_BASE = process.env.CK_LIVE_BASE || 'https://chaikathaapp.kamss.in/';",
 "const CK_SITE_FILES = ['app.css','app.js','chai-logo-145.png','chai-mark-256.png','fonts.css','fonts/fraunces-latin.woff2','fonts/inter-latin-ext.woff2','fonts/inter-latin.woff2','icon.png','index.html','manifest.webmanifest','menu-bhel-puri.webp','menu-chicken-burger.webp','menu-dahi-papadi-chaat.webp','menu-dahi-puri.webp','menu-dynamite-momos.webp','menu-green-apple.webp','menu-kadak-chai.webp','menu-pacha-manga.webp','menu-pani-puri.webp','menu-papaya.webp','menu-peri-peri-momos.webp','menu-pineapple-mint.webp','menu-watermelon.webp','qr.js','supabase.min.js','sw.js','version.json'];",
 "const ckSiteVersionAt = (dir) => {",
 "  try {",
