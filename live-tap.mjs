@@ -5,7 +5,7 @@
 import { _electron as electron } from 'playwright';
 import fs from 'fs';
 import path from 'path';
-import { requireShopCutoff, installShopCutoff } from './shop-cutoff.mjs';
+import { requireShopCutoff, installShopCutoff, startShopCutoffProxy } from './shop-cutoff.mjs';
 requireShopCutoff();
 
 const EXE = process.env.CK_EXE;
@@ -29,9 +29,12 @@ try {
   fs.mkdirSync(profile, { recursive: true });
   try { fs.writeFileSync(DUMP, ''); } catch (e) {}
 
+  const cut = await startShopCutoffProxy();
+  out.proxyPort = cut.port;
+  out.proxyState = cut.state;
   const app = await electron.launch({
     executablePath: EXE,
-    args: [`--user-data-dir=${profile}`, '--no-sandbox'],
+    args: [`--user-data-dir=${profile}`, '--no-sandbox', '--proxy-server=127.0.0.1:' + cut.port],
     env: Object.assign({}, process.env, { CK_URL: LIVE_URL, CK_RAW_DUMP: DUMP }),
     timeout: 150000,
   });
