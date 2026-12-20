@@ -113,7 +113,7 @@ jobs:
         env:
           CK_PROFILE: ${{ runner.temp }}\ck-demo-profile
           CK_VIDEO_OUT: ${{ github.workspace }}\walkthrough.mp4
-          CK_WATCHDOG_MS: '1500000'
+          CK_WATCHDOG_MS: '600000'
           CK_TABLES: ${{ inputs.tables }}
         run: |
           npm init -y | Out-Null
