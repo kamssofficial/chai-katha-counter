@@ -152,6 +152,9 @@ const billFromThePage = async (page) => {
         const last = os[os.length - 1] || {};
         r.order = String(last.id || ''); r.status = String(last.status || '');
         try { r.orderIds = ((S && S.orders) || []).map(function (o) { return String((o && o.id) || ''); }).filter(Boolean).slice(-4); } catch (e) {}
+        // The id the page hands the shell for this print. On the document route the shell logs
+        // this one, not the order id, so the cell has to look for the id the shell was given.
+        try { r.printId = String(window.__ckPrintBillId || ''); } catch (e) {}
       } catch (e) {}
     } catch (e) { r.err = String((e && e.message) || e); }
     try { r.seen = window.__ckSeen; } catch (e) {}
@@ -257,7 +260,16 @@ try {
   clear();
   const two = await launch({ CK_RAW_HELPER: 'off' });
   const off = await billFromThePage(two.page);
-  const offDocLines = docLinesFor(off.flow.order);
+  // The shell's line for this bill, under either id it can carry: the order id when the raw route
+  // took the job, and the print id the page handed the shell when it fell back to a document.
+  const offDocLines = (function () {
+    const ids = [String(off.flow.order || ''), String(off.flow.printId || '')].filter(function (x) { return !!x; });
+    const seen = [];
+    ids.forEach(function (id) {
+      docLinesFor(id).forEach(function (l) { if (seen.indexOf(l) < 0) seen.push(l); });
+    });
+    return seen;
+  })();
   // Which id the cell searched with, and which ids the log actually carries for the document
   // fallback. Diagnostic only: the pass conditions below are unchanged, so this can explain a
   // miss without letting a miss through.
@@ -270,6 +282,7 @@ try {
       return {
         diagFile: p,
         searched: String(off.flow.order || ''),
+        printedId: String(off.flow.printId || ''),
         status: String(off.flow.status || ''),
         orderIds: off.flow.orderIds || [],
         docLinesFound: offDocLines.length,
@@ -286,7 +299,7 @@ try {
     const p = diagPath();
     out.helperOffDiag = p ? fs.readFileSync(p, 'utf8').split(/\r?\n/).filter(function (l) { return /print|doc|slip|raw/i.test(l); }).slice(-25).map(function (l) { return l.slice(0, 220); }) : ['no diag file'];
   } catch (e) { out.helperOffDiag = ['diag unreadable: ' + String((e && e.message) || e)]; }
-  out.helperOffBill = { origin: off.flow.origin, seeded: off.flow.seeded, cart: off.flow.cart, err: off.flow.err, resp: off.flow.resp, slip: off.dump.size, paper: off.port.size, pdf: off.port.pdf, asked: (off.flow.seen && off.flow.seen.prints) || [], docs: (off.flow.seen && off.flow.seen.docs) || [], docLines: offDocLines };
+  out.helperOffBill = { origin: off.flow.origin, seeded: off.flow.seeded, cart: off.flow.cart, err: off.flow.err, resp: off.flow.resp, status: off.flow.status, slip: off.dump.size, paper: off.port.size, pdf: off.port.pdf, asked: (off.flow.seen && off.flow.seen.prints) || [], docs: (off.flow.seen && off.flow.seen.docs) || [], docLines: offDocLines };
   try { await Promise.race([two.app.close(), sleep(10000)]); } catch (e) {}
 
   live.answer = liveAnswer;
@@ -319,7 +332,7 @@ try {
     // paper on the port, so the fallback is a measurement and not a claim.
     // Paper on the port, the shell's own line that the document printed for that order id, and the
     // page's answer. The line is the shell's print result, not a generic success return.
-    live_helper_unavailable_prints: off.flow.origin === LIVE_ORIGIN && !!((off.port.size > 5000) || off.port.pdf) && offDocLines.length > 0 && String(off.flow.resp || '') === 'true',
+    live_helper_unavailable_prints: off.flow.origin === LIVE_ORIGIN && !!((off.port.size > 5000) || off.port.pdf) && offDocLines.length > 0 && String(off.flow.resp || '') === 'true' && String(off.flow.status || '') === 'billed',
   };
   out.pass = { all: Object.values(checks).every(Boolean), checks };
   emit(null);
