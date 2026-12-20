@@ -215,8 +215,44 @@ const resetHome = async () => {
   await page.evaluate(() => { try { if (typeof S !== 'undefined' && S) { S.view = 'home'; if (typeof render === 'function') render(); } } catch (e) {} }).catch(() => {});
   await hold(900);
 };
+const tryClick = async (ms) => {
+  try {
+    await page.click('.grid.tables button', { timeout: ms || 5000 });
+    await hold(1400);
+    const st = await state();
+    const ok = !!(st && st.view === 'order');
+    await resetHome();
+    return { ok: ok, st: st };
+  } catch (e) { return { ok: false, err: String((e && e.message) || e).slice(0, 200) }; }
+};
+// The board is only usable at a size where its cards are really on top: at 1920 wide the cards sit
+// under the page's own container and nothing can click them, in the page or on the screen. So the
+// take finds a size that works and records at that size.
+const ensureClickable = async () => {
+  const area = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().workAreaSize).catch(() => ({ width: 1280, height: 800 }));
+  const sizes = [{ w: area.width, h: area.height }, { w: 1280, h: 800 }, { w: 1100, h: 760 }].filter((v, i, a) => a.findIndex((x) => x.w === v.w && x.h === v.h) === i);
+  const tried = [];
+  for (const sz of sizes) {
+    await app.evaluate(({ BrowserWindow }, s2) => {
+      const all = BrowserWindow.getAllWindows();
+      const main = all.find((w) => { try { return w.isVisible() && w.isAlwaysOnTop(); } catch (e) { return false; } }) || all[0];
+      try { main.setBounds({ x: 0, y: 0, width: s2.w, height: s2.h }); } catch (e) {}
+    }, sz).catch(() => {});
+    await hold(1300);
+    const r = await tryClick(5000);
+    tried.push(sz.w + 'x' + sz.h + ': ' + (r.ok ? 'clickable' : 'blocked ' + (r.err || '')));
+    if (r.ok) {
+      await findWindow();
+      const o = await setOrigin();
+      return { size: sz, tried: tried, origin: o };
+    }
+  }
+  return { size: null, tried: tried };
+};
+
 const calibrate = async () => {
   const probe = { dpr: await page.evaluate(() => window.devicePixelRatio || 1).catch(() => 1) };
+  probe.clickable = await ensureClickable();
   probe.wins = (await findWindow()).windows;
   probe.settle = await settleWindows();
   await findWindow();
@@ -240,6 +276,7 @@ const calibrate = async () => {
   if (!r) return { scale: null, probe: probe, tried: ['no D1 on screen'] };
   const p = toScreen(r);
   probe.target = p;
+  probe.hitRaw = await cmd({ op: 'hit', x: p.x, y: p.y });
   probe.hitBefore = await hitTest(p.x, p.y);
   await moveTo(p.x, p.y, 400);
   await clickAt(p.x, p.y, 100);
