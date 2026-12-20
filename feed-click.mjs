@@ -8,7 +8,7 @@
 import { _electron as electron } from 'playwright';
 import fs from 'fs';
 import path from 'path';
-import { requireShopCutoff, installShopCutoff } from './shop-cutoff.mjs';
+import { requireShopCutoff, installShopCutoff, startShopCutoffProxy } from './shop-cutoff.mjs';
 requireShopCutoff();
 
 const EXE = process.env.CK_EXE;
@@ -37,7 +37,16 @@ async function runMode(mode) {
   try { fs.writeFileSync(dump, ''); } catch (e) {}
   try { if (PORT) fs.writeFileSync(PORT, ''); } catch (e) {}
   const args = [`--user-data-dir=${profile}`, '--no-sandbox'];
-  if (offline) args.push('--proxy-server=127.0.0.1:9');
+  if (offline) { args.push('--proxy-server=127.0.0.1:9'); }
+  else {
+    // The network is up for this pass, so the shop's database has to be refused outside the app.
+    // If the proxy does not start, this pass does not run at all: fail closed.
+    const cut = await startShopCutoffProxy();
+    r.proxyPort = cut.port;
+    args.push('--proxy-server=127.0.0.1:' + cut.port);
+    r.closeProxy = () => cut.close();
+    r.proxyState = cut.state;
+  }
   const app = await electron.launch({
     executablePath: EXE,
     args: args,
@@ -50,6 +59,7 @@ async function runMode(mode) {
     await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(11000);
     await installShopCutoff(page, r);
+    r.guardInstalled = !r.routeError;
 
     const gateState = () => page.evaluate(() => {
       // The naming dialog is a sheet (#sheetRoot .sheet.ckdlg) and the page marks the state with a
@@ -170,6 +180,9 @@ async function runMode(mode) {
       onlineOpens: !!on.anyGestureOpens,
       onlinePrintBytes: on.printBytes || 0,
       shopWritesBlocked: (on.blocked || 0) + (off.blocked || 0),
+      guardInstalled: !!(on.guardInstalled && off.guardInstalled),
+      proxyPort: on.proxyPort || null,
+      shopDbRefusedByProxy: (on.proxyState && on.proxyState.blocked) || 0,
     };
     emit();
   } catch (e) { emit(e); }
