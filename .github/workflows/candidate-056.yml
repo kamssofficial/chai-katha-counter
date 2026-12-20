@@ -96,6 +96,31 @@ jobs:
           $asar = 'dist/win-unpacked/resources/app.asar'
           if (-not (Test-Path $asar)) { Write-Host "::warning title=PRELOADPROOF-ASAR::no asar at $asar"; exit 0 }
           node -e "try{const a=require('@electron/asar');const b=a.extractFile(process.argv[1],'preload.js');const c=require('crypto').createHash('sha256').update(b).digest('hex');const s=b.toString('utf8');console.log('::notice title=PRELOADPROOF-ASAR::sha256='+c+' bytes='+b.length+' hasCkPrintDoc='+s.includes('ckPrintDoc')+' hasPrintDocInvoke='+s.includes('ck:print-doc'))}catch(e){console.log('::warning title=PRELOADPROOF-ASAR::'+e.message)}" $asar
+      - name: Prove the page snapshot in the package is the live one
+        shell: pwsh
+        run: |
+          # A build is the shell plus a page snapshot, and a snapshot behind the live page is a
+          # build whose board is behind the page the shop's browser already gets. 0.1.54 shipped
+          # page 888 while the live page is 899 today; that difference was invisible in every
+          # report until it was measured off the installed build. The number is printed with the
+          # build from here on, and a build whose page is behind the live page does not go out.
+          $asar = 'dist/win-unpacked/resources/app.asar'
+          if (-not (Test-Path $asar)) { throw "no asar at $asar" }
+          $packed = node -e "const a=require('@electron/asar');const s=a.extractFile(process.argv[1],'site/app.js').toString('utf8');const m=s.match(/APP_VERSION\s*=\s*\x22?([0-9]{2,6})/);console.log(m?m[1]:'none')" $asar
+          $fetched = node -e "const s=require('fs').readFileSync('site/app.js','utf8');const m=s.match(/APP_VERSION\s*=\s*\x22?([0-9]{2,6})/);console.log(m?m[1]:'none')"
+          $live = 'unknown'
+          for ($i = 0; $i -lt 5; $i++) {
+            try { $j = Invoke-RestMethod -Uri ('https://chaikathaapp.kamss.in/version.json?cb=' + (Get-Random)) -TimeoutSec 30; $live = [string]$j.version; break }
+            catch { Start-Sleep -Seconds 5 }
+          }
+          Write-Host "page snapshot: packed=$packed fetched=$fetched live=$live"
+          Write-Host ('::error title=PAGESNAPSHOT::' + "packed=$packed fetched=$fetched live=$live")
+          if ($packed -eq 'none') { throw 'the package carries no page version marker' }
+          if ($packed -ne $fetched) { throw "the package carries page $packed but the build fetched page $fetched" }
+          if ($live -eq 'unknown') { throw 'the live page version could not be read; a build does not go out without it' }
+          if ([int]$packed -lt [int]$live) { throw "the package carries page $packed, older than the live page $live: this build does not go out" }
+          $packed | Out-File -FilePath dist/pagesnapshot.txt -Encoding ascii -NoNewline
+          Write-Host "the package carries the live page snapshot ($packed)"
       - name: Check what was built
         shell: pwsh
         run: |
@@ -109,6 +134,7 @@ jobs:
             dist/*.exe
             dist/*.blockma*
             dist/latest.yml
+            dist/pagesnapshot.txt
 
   # Does an installed counter pick up the newer build with nobody touching it, and
   # does an open bill stop the install until the next close?
@@ -511,6 +537,24 @@ jobs:
         with:
           name: dist-new
           path: dist
+      - name: Refuse to publish a build whose page is behind the live page
+        run: |
+          set -e
+          # A build is the shell plus a page snapshot. If the site moved on between the build and
+          # this minute, the build carries a page older than the one the shop's browser gets, and
+          # it does not go out.
+          PACKED=$(tr -d '[:space:]' < dist/pagesnapshot.txt 2>/dev/null || true)
+          if [ -z "$PACKED" ]; then echo "::error title=PAGESNAPSHOT::the build did not record its page snapshot"; exit 1; fi
+          LIVE=""
+          for i in $(seq 1 6); do
+            LIVE=$(curl -sfL "https://chaikathaapp.kamss.in/version.json?cb=$RANDOM" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' || true)
+            if [ -n "$LIVE" ]; then break; fi
+            echo "attempt $i could not read the live page version"; sleep 10
+          done
+          if [ -z "$LIVE" ]; then echo "::error title=PAGESNAPSHOT::the live page version could not be read"; exit 1; fi
+          echo "build carries page $PACKED, the live page is $LIVE"
+          if [ "$PACKED" -lt "$LIVE" ]; then echo "::error title=PAGESNAPSHOT::the build carries page $PACKED, older than the live page $LIVE - not publishing"; exit 1; fi
+          echo "the build carries the live page snapshot ($PACKED)"
       - name: Publish the tested build to the feed
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
