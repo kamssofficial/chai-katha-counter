@@ -292,6 +292,61 @@ try {
   const d4id = (d4.pageResp && d4.pageResp.order) || '';
   if (d4id) await lanCase(page, 'lan-bill', 'bill', d4id);
 
+  // ---- width sweep: the board has to be clickable at every width the shop might have ----
+  // The recording showed the board drawn but unclickable at 1920x1009, with div#app.homeview
+  // intercepting the pointer at the card's centre, and the same click working at 1280. This walks
+  // the widths, does a real mouse click on the D1 card at each, and records what is on top there.
+  out.widths = [];
+  for (const size of [[1024, 768], [1280, 800], [1440, 900], [1600, 900], [1920, 1009], [1920, 1080], [2560, 1440], [3840, 2160]]) {
+    const rec = { width: size[0], height: size[1] };
+    try {
+      await one.app.evaluate(async ({ BrowserWindow }, sz) => {
+        const list = BrowserWindow.getAllWindows();
+        const win = list.find((x) => String(x.getTitle()).indexOf('Chai Katha Counter') === 0) || list[0];
+        if (!win) return;
+        if (win.isMaximized()) win.unmaximize();
+        win.setContentSize(sz[0], sz[1]);
+        win.show();
+        win.focus();
+      }, size);
+      await page.waitForTimeout(800);
+      const spot = await page.evaluate(() => {
+        try { if (typeof S !== 'undefined' && S.view !== 'home') { if (typeof goHome === 'function') goHome(); else { S.view = 'home'; if (typeof render === 'function') render(); } } } catch (e) {}
+        const nodes = Array.from(document.querySelectorAll('div,button,a,td,li'));
+        const cands = nodes.filter((n) => String((n.textContent || '')).trim() === 'D1');
+        let best = null, bestArea = Infinity;
+        for (const n of cands) {
+          const r = n.getBoundingClientRect();
+          const area = r.width * r.height;
+          if (r.width > 4 && r.height > 4 && area < bestArea) { best = n; bestArea = area; }
+        }
+        if (!best) return { err: 'no D1 card at this width' };
+        const r = best.getBoundingClientRect();
+        const cx = Math.round(r.left + r.width / 2), cy = Math.round(r.top + r.height / 2);
+        const top = document.elementFromPoint(cx, cy);
+        return {
+          cx: cx, cy: cy, cardW: Math.round(r.width), cardH: Math.round(r.height),
+          topTag: top ? top.tagName : '', topId: top ? String(top.id || '') : '',
+          topClass: top ? String(top.className || '').slice(0, 80) : '',
+          topIsCard: !!(top && (top === best || best.contains(top) || top.contains(best))),
+        };
+      });
+      Object.assign(rec, spot);
+      if (!spot.err) {
+        await page.mouse.click(spot.cx, spot.cy);
+        await page.waitForTimeout(700);
+        rec.viewAfterClick = await page.evaluate(() => { try { return String(S.view); } catch (e) { return 'unreadable'; } });
+        rec.opened = rec.viewAfterClick === 'order';
+        try { await page.evaluate(() => { try { if (typeof goHome === 'function') goHome(); else { S.view = 'home'; if (typeof render === 'function') render(); } } catch (e) {} }); } catch (e) {}
+        await page.waitForTimeout(300);
+      }
+    } catch (e) { rec.err = String((e && e.message) || e); }
+    out.widths.push(rec);
+  }
+  // Put the window back the way the rest of the run expects it.
+  try { await one.app.evaluate(async ({ BrowserWindow }) => { const l = BrowserWindow.getAllWindows(); const w = l.find((x) => String(x.getTitle()).indexOf('Chai Katha Counter') === 0) || l[0]; if (w) { w.maximize(); } }); } catch (e) {}
+  out.widthsAllClickable = out.widths.length > 0 && out.widths.every((r) => r.opened === true);
+
   try {
     const logPath = path.join(process.env.CK_PROFILE, 'raw1', 'ck-diagnostic.log');
     const lines = fs.readFileSync(logPath, 'utf8').split(/\r?\n/);
@@ -378,6 +433,8 @@ try {
     helperOffMode: helperOff.mode, helperOffPaper: helperOff.port && helperOff.port.size, helperOffPdf: helperOff.port && helperOff.port.pdf,
     pageOrigin: out.origin,
     windowsAtStartup: out.windowsAtStartup || null,
+    widths: out.widths || null,
+    widthsAllClickable: out.widthsAllClickable === true,
     docBridgeSrc: out.docBridgeSrc || '',
     pageUserAgent: out.pageUserAgent || '',
     preloadProbe: out.preloadProbe || null,
