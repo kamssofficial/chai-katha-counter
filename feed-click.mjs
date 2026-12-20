@@ -83,13 +83,50 @@ const readFile = (p) => {
         winW: window.innerWidth, winH: window.innerHeight, view: (() => { try { return String(S.view); } catch (e) { return 'unreadable'; } })() };
     });
     out.click = spot;
+    out.cardOnclick = spot.err ? null : await page.evaluate(() => {
+      const nodes = Array.from(document.querySelectorAll('span,div')).filter((n) => String(n.textContent || '').trim() === 'D1');
+      const n = nodes[0]; if (!n) return null;
+      const card = n.closest('[onclick]') || n.parentElement;
+      return { onclick: card ? String(card.getAttribute('onclick') || '') : '', tag: card ? card.tagName : '', cls: card ? String(card.className || '') : '' };
+    });
     if (!spot.err) {
-      await page.mouse.click(spot.cx, spot.cy);
-      await page.waitForTimeout(1200);
-      out.viewAfterClick = await page.evaluate(() => { try { return String(S.view); } catch (e) { return 'unreadable'; } });
-      out.clickOpened = out.viewAfterClick === 'order';
-      out.tableOnScreen = await page.evaluate(() => ({ lines: document.body.innerText.split('\n').filter((l) => l.trim()).slice(0, 12) }));
-      if (out.clickOpened) {
+      const view = async () => page.evaluate(() => { try { return String(S.view); } catch (e) { return 'unreadable'; } });
+      const home = async () => { await page.evaluate(() => { try { if (typeof goHome === 'function') goHome(); } catch (e) {} }); await page.waitForTimeout(600); };
+      let client = null;
+      const gestures = {
+        // The cell the candidate run uses, so the two builds are compared the same way.
+        mouseClick: async () => { await page.mouse.click(spot.cx, spot.cy); },
+        // A trusted touch tap through the browser's own input pipeline: the shop counter has a
+        // touchscreen, so this is the gesture that actually happens on the board there.
+        touchTap: async () => {
+          if (!client) client = await app.context().newCDPSession(page);
+          await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: spot.cx, y: spot.cy }] });
+          await page.waitForTimeout(80);
+          await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        },
+        // Press and hold, in case the card wants a hold rather than a tap.
+        pressAndHold: async () => { await page.mouse.move(spot.cx, spot.cy); await page.mouse.down(); await page.waitForTimeout(900); await page.mouse.up(); },
+      };
+      out.gestures = {};
+      for (const name of ['mouseClick', 'touchTap', 'pressAndHold']) {
+        try {
+          await home();
+          await gestures[name]();
+          await page.waitForTimeout(1300);
+          out.gestures[name] = await view();
+        } catch (e) { out.gestures[name] = 'threw: ' + String((e && e.message) || e).split('\n')[0]; }
+      }
+      const worked = Object.keys(out.gestures).find((k) => out.gestures[k] === 'order');
+      out.openingGesture = worked || '';
+      out.viewAfterClick = out.gestures.mouseClick;
+      out.clickOpened = out.gestures.mouseClick === 'order';
+      out.anyGestureOpens = !!worked;
+      if (worked) {
+        // Re-open with the gesture that worked, then print from the page's own button.
+        await home();
+        try { await gestures[worked](); } catch (e) {}
+        await page.waitForTimeout(1300);
+        out.viewBeforePrint = await view();
         try {
           await page.evaluate(() => { chgQty('m1', 1); });
           await page.waitForTimeout(400);
@@ -99,6 +136,7 @@ const readFile = (p) => {
         out.dump = readFile(DUMP);
         out.port = readFile(PORT);
         out.printBytes = Math.max(out.dump.size || 0, (out.port && out.port.size) || 0);
+        out.tableOnScreen = await page.evaluate(() => ({ lines: document.body.innerText.split('\n').filter((l) => l.trim()).slice(0, 12) }));
       }
     }
     out.verdict = out.clickOpened === true;
