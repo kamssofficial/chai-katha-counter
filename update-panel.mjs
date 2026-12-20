@@ -145,6 +145,93 @@ try {
     check_refused_while_busy: !!(out.busySeen && out.busySeen.ok === true && out.checkWhileBusy && out.checkWhileBusy.ok === false && /busy|bill|open|print|sync/i.test(String(out.checkWhileBusy.reason || ''))),
     check_not_refused_for_nonblocking_sheet: !!(out.sheetSeen && out.sheetSeen.ok === true && out.checkWhileSheet && (out.checkWhileSheet.ok === true || emptyBranch)),
   };
+  // ---- the three update states, driven one at a time -------------------------------
+  // A check can end one of three ways and the shop has to be able to tell them apart: a newer
+  // build is coming, there is nothing newer, or the check could not be made. The third is the one
+  // that used to wear the second one's words. Each state is driven through the shell's own feed
+  // hook, and what the panel is told is recorded word for word.
+  out.pass = out.pass || {};
+  const http = await import('http');
+  const stub = (version) => new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      if (String(req.url || '').indexOf('latest.yml') >= 0) {
+        const body = ['version: ' + version, 'files:', '  - url: app.exe', '    sha512: ' + 'A'.repeat(86) + '==', '    size: 1024', 'path: app.exe', 'sha512: ' + 'A'.repeat(86) + '==', "releaseDate: '2026-12-20T00:00:00.000Z'", ''].join('\n');
+        res.writeHead(200, { 'content-type': 'text/yaml', 'content-length': Buffer.byteLength(body) });
+        return res.end(body);
+      }
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      return res.end('no');
+    });
+    server.listen(0, '127.0.0.1', () => resolve({ server: server, url: 'http://127.0.0.1:' + server.address().port + '/' }));
+  });
+  const stubs = { newer: await stub('9.9.9'), current: await stub('0.0.1') };
+  // A port nothing listens on: the check has to fail, not answer.
+  const deadUrl = 'http://127.0.0.1:41897/';
+
+  const drive = async (name, feedUrl) => {
+    const prof = path.join(process.env.CK_PROFILE, 'panel-' + name);
+    fs.mkdirSync(prof, { recursive: true });
+    let app2 = null;
+    const r = { feed: feedUrl, answer: null, state: null, err: null };
+    try {
+      app2 = await electron.launch({
+        executablePath: EXE,
+        args: ['--user-data-dir=' + prof, '--no-sandbox'],
+        env: Object.assign({}, process.env, { CK_UPDATE_FEED: feedUrl }),
+        timeout: 120000,
+      });
+      const pg = await app2.firstWindow({ timeout: 120000 });
+      pg.setDefaultTimeout(30000);
+      await pg.waitForLoadState('domcontentloaded');
+      await sleep(9000);
+      const a = await pg.evaluate(async () => {
+        try { return await window.ckUpdateCheck(); } catch (e) { return { threw: String((e && e.message) || e) }; }
+      });
+      await sleep(1500);
+      const st = await pg.evaluate(async () => {
+        try { return await window.ckUpdateState(); } catch (e) { return null; }
+      });
+      r.answer = a;
+      r.state = st;
+    } catch (e) { r.err = String((e && e.message) || e); }
+    try { if (app2) await Promise.race([app2.close(), sleep(8000)]); } catch (e) {}
+    return r;
+  };
+
+  out.states = {};
+  out.states.newer = await drive('newer', stubs.newer.url);
+  out.states.current = await drive('current', stubs.current.url);
+  out.states.unreachable = await drive('unreachable', deadUrl);
+  try { stubs.newer.server.close(); } catch (e) {}
+  try { stubs.current.server.close(); } catch (e) {}
+
+  const msgOf = (r) => {
+    const a = (r && r.answer) || {};
+    const s = (r && r.state) || a.state || {};
+    return String(a.message || s.message || a.reason || s.error || '');
+  };
+  const newerMsg = msgOf(out.states.newer);
+  const currentMsg = msgOf(out.states.current);
+  const unreachMsg = msgOf(out.states.unreachable);
+  out.messages = { newer: newerMsg, current: currentMsg, unreachable: unreachMsg };
+
+  const newerA = (out.states.newer && out.states.newer.answer) || {};
+  const currentA = (out.states.current && out.states.current.answer) || {};
+  const unreachA = (out.states.unreachable && out.states.unreachable.answer) || {};
+  const unreachS = (out.states.unreachable && (out.states.unreachable.state || unreachA.state)) || {};
+
+  out.pass.update_check_newer_says_downloading = !!(newerA.ok === true && newerA.updateAvailable === true && /downloading/i.test(newerMsg));
+  out.pass.update_check_current_says_latest = !!(currentA.ok === true && currentA.updateAvailable === false && /latest version/i.test(currentMsg));
+  out.pass.update_check_unreachable_says_could_not_check = !!(
+    (/could not check/i.test(unreachMsg) || /could not check/i.test(String(unreachA.reason || ''))) &&
+    !/no published versions/i.test(String(unreachA.reason || unreachMsg)) &&
+    unreachS.reachable === false
+  );
+  out.pass.update_check_three_messages_differ = !!(
+    newerMsg && currentMsg && unreachMsg &&
+    newerMsg !== currentMsg && newerMsg !== unreachMsg && currentMsg !== unreachMsg
+  );
+
   emit();
 } catch (e) {
   emit(e);
