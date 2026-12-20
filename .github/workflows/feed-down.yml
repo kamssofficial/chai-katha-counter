@@ -1,0 +1,59 @@
+name: Take the feed down (mark published releases pre-release)
+
+# One reversible change: every published, non-prerelease release is marked pre-release, so
+# /releases/latest has nothing to resolve to and no updater anywhere is offered a build.
+# Nothing is deleted, no draft is touched, no asset is touched, no release is created.
+# Undo is the same list with prerelease=false.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/feed-down.yml'
+permissions:
+  contents: write
+jobs:
+  feeddown:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: kamssofficial/chai-katha-counter
+    steps:
+      - name: The undo list, before anything changes
+        run: |
+          set -e
+          gh api "repos/$REPO/releases?per_page=100" --paginate > before.json
+          echo "=== before: published, not pre-release ==="
+          jq -r '.[] | select(.draft == false and .prerelease == false) | "\(.tag_name) draft=\(.draft) prerelease=\(.prerelease) id=\(.id)"' before.json | tee before.txt
+          echo "count: $(wc -l < before.txt)"
+          echo "=== latest resolves to ==="
+          curl -s -o /dev/null -w "%{http_code}\n" "https://api.github.com/repos/$REPO/releases/latest"
+          curl -s "https://api.github.com/repos/$REPO/releases/latest" | jq -r '.tag_name // "none"'
+      - name: Mark each of them pre-release, and stop at the first failure
+        run: |
+          set -e
+          while read -r tag rest; do
+            id=$(echo "$rest" | sed -n 's/.*id=\([0-9]*\).*/\1/p')
+            echo "--- $tag id=$id"
+            out=$(gh api -X PATCH "repos/$REPO/releases/$id" -f prerelease=true --jq '"\(.tag_name) prerelease=\(.prerelease) draft=\(.draft)"' 2>&1) || { echo "::error title=FEEDDOWN::failed on $tag: $out"; exit 1; }
+            echo "$out"
+            echo "$out" | grep -q 'prerelease=true' || { echo "::error title=FEEDDOWN::$tag did not come back pre-release: $out"; exit 1; }
+          done < before.txt
+      - name: Verify latest is gone, and nothing is offered to an updater
+        run: |
+          set -e
+          echo "=== /releases/latest ==="
+          code=$(curl -s -o /dev/null -w "%{http_code}" "https://api.github.com/repos/$REPO/releases/latest")
+          echo "HTTP $code"
+          echo "=== the feed file an updater asks for ==="
+          curl -s -o /dev/null -w "latest.yml HTTP %{http_code}\n" "https://github.com/$REPO/releases/latest/download/latest.yml"
+          gh api "repos/$REPO/releases?per_page=100" --paginate > after.json
+          echo "=== after: any release an updater would take? ==="
+          jq -r '[.[] | select(.draft == false and .prerelease == false)] | length' after.json
+          jq -r '.[] | select(.draft == false and .prerelease == true) | .tag_name' after.json | sort | tee after-pre.txt | wc -l
+          echo "=== tags changed (before minus drafts), all now pre-release ==="
+          cut -d' ' -f1 before.txt | sort > before-tags.txt
+          comm -23 before-tags.txt <(sort after-pre.txt) > missing.txt || true
+          if [ -s missing.txt ]; then echo "::error title=FEEDDOWN::these are not pre-release: $(tr '\n' ' ' < missing.txt)"; exit 1; fi
+          echo "all $(wc -l < before-tags.txt) tags are pre-release"
+          echo "=== drafts untouched ==="
+          jq -r '[.[] | select(.draft == true)] | length' after.json
