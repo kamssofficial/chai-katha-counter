@@ -1,0 +1,69 @@
+name: Probe the order screen (packaged vs live)
+# Records the desktop app on a runner with real input and a visible pointer, against a shop that
+# does not exist: the page is the shell's own copy, the network is blocked, and the board is
+# seeded from a fixture. Nothing real can appear and nothing is written anywhere.
+on:
+  workflow_dispatch:
+      tables:
+        description: 'Comma separated table names to use'
+        required: false
+        default: 'VIDEO 1,VIDEO 2'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  record:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install the counter
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/kamssofficial/chai-katha-counter/releases/download/v0.1.54/Chai-Katha-Counter-Setup-0.1.54.exe'
+          $setup = Join-Path $env:RUNNER_TEMP 'counter-setup.exe'
+          $ok = $false
+          for ($try = 1; $try -le 3 -and -not $ok; $try++) {
+            try { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $setup -ErrorAction Stop } catch { Write-Host ("download try ${try}: " + $_.Exception.Message) }
+            if ((Test-Path $setup) -and ((Get-Item $setup).Length -gt 50000000)) { $ok = $true } else { Start-Sleep -Seconds 5 }
+          }
+          if (-not $ok) { Write-Host '::error title=VIDEO::installer did not download'; exit 1 }
+          $app = $null
+          for ($try = 1; $try -le 3 -and -not $app; $try++) {
+            $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -ErrorAction SilentlyContinue
+            if ($p) { $p | Wait-Process -Timeout 240 -ErrorAction SilentlyContinue; if (-not $p.HasExited) { Write-Host 'installer still running, stopping it'; $p | Stop-Process -Force -ErrorAction SilentlyContinue } ; Write-Host ("attempt ${try}: installer exit " + $p.ExitCode) }
+            for ($i = 0; $i -lt 30 -and -not $app; $i++) {
+              Start-Sleep -Seconds 2
+              $app = Get-ChildItem "$env:LOCALAPPDATA\Programs","C:\Program Files","C:\Program Files (x86)" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            }
+          }
+          if (-not $app) { Write-Host '::error title=VIDEO::no counter exe after three attempts'; exit 1 }
+          "CK_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host ("counter " + $app.VersionInfo.ProductVersion + " at " + $app.FullName)
+      - name: Try 1920x1080
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop; Write-Host 'resolution set to 1920x1080' }
+          catch { Write-Host ('Set-DisplayResolution did not work: ' + $_.Exception.Message) }
+          Add-Type -AssemblyName System.Windows.Forms
+          $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host ('screen now: ' + $s.Width + 'x' + $s.Height)
+      - name: Probe the order screen
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-probe2
+          CK_WATCHDOG_MS: '600000'
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+          node probe2.mjs
+          if (Test-Path probe2.json) { Get-Content probe2.json -Raw | Write-Host }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe2
+          path: |
+            probe2.json
