@@ -187,6 +187,23 @@ try {
   // The packaged page is served by the shell, so it is the page that still offers the
   // document bridge. That is a packaged-page fact and is checked as one.
   out.docBridge = await page.evaluate(() => typeof window.ckPrintDoc === 'function');
+  // The bridge is shipped as a string inside pagebridge.js, so the module file parses even when
+  // the code the page receives does not. Compile the exported string here, in Node, before any
+  // Windows launch is asked to explain a bridge that silently never installed.
+  try {
+    const bridgeSrc = fs.readFileSync('pagebridge.js', 'utf8');
+    const m = bridgeSrc.match(/module\.exports\s*=\s*`([\s\S]*)`\s*;?\s*$/);
+    if (!m) throw new Error('pagebridge.js does not export a template literal');
+    // The text inside the backticks is not the code the page gets: escapes are still live.
+    // Re-wrap it in backticks to get the value the shell will hand to the page, then compile that.
+    const injected = new Function('return `' + m[1] + '`;')();
+    new Function(injected);
+    out.bridgeParses = true;
+    out.bridgeParseError = '';
+  } catch (e) {
+    out.bridgeParses = false;
+    out.bridgeParseError = String((e && e.message) || e);
+  }
   out.ping = await waitLan(page);
   out.seeded = await seedShop(page);
   out.paperWidth = await page.evaluate(() => { try { return thermalPaper().dots; } catch (e) { return -1; } });
@@ -362,6 +379,9 @@ try {
     // The packaged page is the one served by the shell, and it is the page that still offers the
     // document bridge. Named for what it is so it is never asked of the live origin.
     packaged_page_offers_the_document_bridge: out.docBridge === true,
+    // And the bridge the page is handed has to compile at all: a string that does not parse
+    // installs nothing, so every bridge cell above would be measuring a script that never ran.
+    bridge_script_parses: out.bridgeParses === true,
     // A printer that does not exist must not print a bill: no paper, the bill stays open, and the
     // table stays busy so the counter cannot move on as if the bill had gone.
     missing_printer_refuses: fb.mode === 'raw' && !(fb.port && (fb.port.size > 5000 || fb.port.pdf)) && !!(fb.pageResp && fb.pageResp.status && fb.pageResp.status !== 'billed') && !!(fb.pageResp && fb.pageResp.busy),
