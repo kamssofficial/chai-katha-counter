@@ -163,6 +163,9 @@ const updater = `    const SAFE_JS = ` + "`" + `(async()=>{try{
     };
     setInterval(idleWatch, 60 * 1000);
     globalThis.__ckIdleWatch = idleWatch;   // test hook
+    // The origin the idle refresh reads, on record at every start: in the shop this line
+    // reads the real site, and a redirected feed can never be quiet about itself.
+    ckDiag('idle refresh origin: ' + CK_LIVE_BASE + (process.env.CK_LIVE_BASE ? ' (CK_LIVE_BASE set)' : ' (default)'));
 `;
 main = main.slice(0, safeAt) + updater + main.slice(safeEnd + 2);
 

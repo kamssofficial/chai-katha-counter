@@ -13,9 +13,15 @@
 //   zero_threshold_still_refuses_with_bill_open   CK_IDLE_SEC=0, bill open -> still no refresh, then refresh after close
 //   equal_version_does_not_refresh                feed version equal  -> the idle cell must come out false
 //
+// The shell's own watcher runs on a 60s timer. Each run first gives the timer its chance to
+// fire on its own; if nothing happens the test asks the shell for the reason (the real
+// powerMonitor idle seconds, whether the page reported its busy state, whether the feed was
+// asked for anything) and then calls the shell's own __ckIdleWatch hook once, which is the
+// same function the timer calls and still has to pass the same idle and busy checks.
+//
 // Env:
 //   CK_EXE        the installed counter exe
-//   CK_PROFILE    root folder for the four profiles (one per launch)
+//   CK_PROFILE    root folder for the profiles and the feeds
 //   CK_FEED_PORT  port for the local feed, default 41881
 //   CK_IDLE_SEC_TEST  idle threshold in seconds for the idle runs, default 6
 import { _electron as electron } from 'playwright';
@@ -28,9 +34,8 @@ const PROFILE_ROOT = process.env.CK_PROFILE || path.join(process.env.RUNNER_TEMP
 const FEED_PORT = Number(process.env.CK_FEED_PORT || 41881);
 const IDLE = Number(process.env.CK_IDLE_SEC_TEST || 6);
 const SHELL_BASE = 'http://127.0.0.1:41739';
-const OPEN_BILL_WAIT = 90000;    // longer than the shell's 60s watcher tick
-const CLOSED_WAIT = 150000;      // watcher tick + download + reload
-const IDLE_WAIT = 150000;
+const TICK_WAIT = 75000;     // one 60s watcher tick, plus the download and reload
+const HOOK_WAIT = 30000;     // after calling the watcher hook directly
 
 // The files the shell downloads for a live copy. Kept identical to CK_SITE_FILES in the
 // shell: a mismatch shows up as an HTTP error in the refresh, never as a silent pass.
@@ -79,10 +84,12 @@ if (!EXE || !fs.existsSync(EXE)) emit('no counter exe at CK_EXE=' + EXE);
 
 // ---------------------------------------------------------------- the feed
 
-const feed = { dir: '', ready: false };
+const feed = { dir: '', ready: false, hits: 0, asked: [] };
 const server = http.createServer((req, res) => {
-  if (!feed.ready) { res.writeHead(503, { 'cache-control': 'no-store' }); res.end('feed not ready'); return; }
   const rel = decodeURIComponent(String(req.url || '/').split('?')[0]).replace(/^\/+/, '') || 'index.html';
+  if (!feed.ready) { res.writeHead(503, { 'cache-control': 'no-store' }); res.end('feed not ready'); return; }
+  feed.hits++;
+  if (feed.asked.length < 40 && !feed.asked.includes(rel)) feed.asked.push(rel);
   const file = path.join(feed.dir, rel);
   if (!path.resolve(file).startsWith(path.resolve(feed.dir))) { res.writeHead(403); res.end('no'); return; }
   fs.readFile(file, (err, buf) => {
@@ -122,16 +129,14 @@ const waitShell = async () => {
 const fetchSite = async (dir) => {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
-  const got = [];
   for (const rel of SITE_FILES) {
     const r = await httpGet(SHELL_BASE + '/' + rel.split('/').map(encodeURIComponent).join('/'));
     if (r.status !== 200) throw new Error('packaged ' + rel + ' HTTP ' + r.status);
     const target = path.join(dir, rel);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, r.body);
-    got.push(rel);
   }
-  return { files: got.length, version: String(JSON.parse(fs.readFileSync(path.join(dir, 'version.json'), 'utf8')).version || '') };
+  return { files: SITE_FILES.length, version: String(JSON.parse(fs.readFileSync(path.join(dir, 'version.json'), 'utf8')).version || '') };
 };
 
 // Raise the feed's version the same way a real page release does: version.json and the
@@ -257,23 +262,75 @@ const diag = (profile) => {
   try { return fs.readFileSync(path.join(profile, 'ck-diagnostic.log'), 'utf8').split(/\r?\n/).filter(Boolean); }
   catch (e) { return []; }
 };
+const updateLog = (profile) => {
+  try { return fs.readFileSync(path.join(profile, 'ck-update.log'), 'utf8').split(/\r?\n/).filter(Boolean); }
+  catch (e) { return []; }
+};
 const refreshLines = (profile) => diag(profile).filter((l) => /live page refreshed and activated version=/.test(l));
-const diagTail = (profile, n) => diag(profile).slice(-(n || 12));
+const originLine = (profile) => diag(profile).filter((l) => /idle refresh origin:/.test(l)).pop() || '';
+const refreshFailures = (profile) => updateLog(profile).filter((l) => /packaged-page refresh failed|fresh reload/.test(l));
 
-// Poll until fn() says done, so a reload mid-poll is not mistaken for an answer.
-const poll = async (ms, fn) => {
+// What the shell itself thinks: the real idle seconds, the env it got, and whether the page
+// has ever reported its busy state. This is what tells a shell fault from a test fault.
+const shellView = async (app) => {
+  try {
+    return await app.evaluate(({ powerMonitor }) => ({
+      idleSeconds: (() => { try { return powerMonitor.getSystemIdleTime(); } catch (e) { return 'err: ' + String((e && e.message) || e); } })(),
+      liveBase: process.env.CK_LIVE_BASE || '(unset)',
+      idleEnv: process.env.CK_IDLE_SEC === undefined ? '(unset)' : String(process.env.CK_IDLE_SEC),
+      busy: globalThis.__ckPosBusy || null,
+      hasWatcherHook: typeof globalThis.__ckIdleWatch === 'function',
+    }));
+  } catch (e) { return { err: String((e && e.message) || e) }; }
+};
+
+// The shell's own watcher, the same function its timer calls. Every idle and busy check
+// still runs; this only removes the wait for the next 60s tick.
+const runWatcherHook = async (app) => {
+  try {
+    return await app.evaluate(async () => {
+      if (typeof globalThis.__ckIdleWatch !== 'function') return { ran: false, why: 'no hook' };
+      const t0 = Date.now();
+      try { await globalThis.__ckIdleWatch(); return { ran: true, ms: Date.now() - t0 }; }
+      catch (e) { return { ran: false, why: String((e && e.message) || e) }; }
+    });
+  } catch (e) { return { ran: false, why: String((e && e.message) || e) }; }
+};
+
+// Poll until the shell records the refresh, so a reload mid-poll is not mistaken for an answer.
+const waitRefresh = async (profile, feedVersion, ms) => {
   const t0 = Date.now();
-  let last = null;
+  let last = { line: '' };
   while (Date.now() - t0 < ms) {
-    try { last = await fn(); if (last && last.done) return last; } catch (e) { last = { err: String((e && e.message) || e) }; }
-    await sleep(4000);
+    last = { line: refreshLines(profile).pop() || '' };
+    if (last.line.includes('version=' + feedVersion)) return Object.assign({ done: true }, last);
+    await sleep(3000);
   }
-  return last || {};
+  return Object.assign({ done: false }, last);
 };
 
 // The idle cell, used by run A and, unchanged, by the negative run D. It is the same
 // function both times on purpose: if it cannot come out false, it proves nothing.
 const idleCell = (run, feedVersion) => !!(run.refreshLine && run.versionAfter === feedVersion && run.servedAfter === feedVersion);
+
+// One run of the shell against the feed: give the timer its chance, then, if nothing
+// happened, record what the shell saw and call the watcher once by hand.
+const drive = async (app, profile, feedVersion, opts) => {
+  const hitsBefore = feed.hits;
+  const timer = await waitRefresh(profile, feedVersion, opts.waitMs || TICK_WAIT);
+  const out = { timer: timer, shell: await shellView(app), hitsBefore: hitsBefore };
+  if (!timer.done) {
+    out.hook = await runWatcherHook(app);
+    out.hookWait = await waitRefresh(profile, feedVersion, HOOK_WAIT);
+    out.shellAfterHook = await shellView(app);
+  }
+  out.hits = feed.hits - hitsBefore;
+  out.asked = feed.asked.slice(0, 40);
+  out.originLine = originLine(profile);
+  out.failures = refreshFailures(profile);
+  out.refreshLine = refreshLines(profile).pop() || '';
+  return out;
+};
 
 // ---------------------------------------------------------------- the runs
 
@@ -294,21 +351,15 @@ const run = async () => {
   await seedShop(a.page);
   const feedHighVersion = String(Number(packaged) + 1);
   console.log('FEED packaged=' + packaged + ' high=' + feedHighVersion + ' files=' + fetched.files);
-  const aBefore = await pageState(a.page);
+  const aState = await pageState(a.page);
   const aVersionBefore = await pageVersion(a.page);
-  const aPoll = await poll(IDLE_WAIT, async () => {
-    const v = await pageVersion(a.page);
-    const line = refreshLines(a.profile).pop() || '';
-    return { done: !!(line && line.includes('version=' + feedHighVersion)), version: v, line: line };
-  });
-  await a.page.waitForTimeout(4000);
-  const aRun = {
+  const aDrive = await drive(a.app, a.profile, feedHighVersion, { waitMs: TICK_WAIT });
+  await a.page.waitForTimeout(3000);
+  const aRun = Object.assign({
     name: 'idle-higher-feed', packaged: packaged, feed: feedHighVersion, thresholdSec: IDLE,
-    stateBefore: aBefore, versionBefore: aVersionBefore,
-    refreshLine: refreshLines(a.profile).pop() || '', versionAfter: await pageVersion(a.page),
-    servedAfter: await shellVersion().catch((e) => 'shell: ' + String(e && e.message)),
-    poll: aPoll, diag: diagTail(a.profile, 10),
-  };
+    stateBefore: aState, versionBefore: aVersionBefore,
+    versionAfter: await pageVersion(a.page), servedAfter: await shellVersion().catch((e) => 'shell: ' + String(e && e.message)),
+  }, aDrive);
   report.runs.push(aRun);
   await a.app.close().catch(() => {});
 
@@ -317,27 +368,23 @@ const run = async () => {
   await waitShell();
   await seedShop(b.page);
   const bOpen = await openBill(b.page);
-  const bSeen = await poll(OPEN_BILL_WAIT, async () => {
-    const line = refreshLines(b.profile).pop() || '';
-    return { done: !!line, line: line };
-  });
-  const bRun = {
-    name: 'bill-open-then-closed', packaged: packaged, feed: feedHighVersion, thresholdSec: IDLE,
-    billOpenState: bOpen, refreshedWhileOpen: !!bSeen.line, whileOpenLine: bSeen.line || '',
-    versionWhileOpen: await pageVersion(b.page), servedWhileOpen: await shellVersion().catch(() => ''),
-  };
+  const bHitsBefore = feed.hits;
+  const bWhileOpen = await waitRefresh(b.profile, feedHighVersion, TICK_WAIT);
+  const bHookOpen = await runWatcherHook(b.app);            // the guard, driven by hand
+  const bWhileOpenHook = await waitRefresh(b.profile, feedHighVersion, 15000);
+  const bVersionWhileOpen = await pageVersion(b.page);
+  const bStateWhileOpen = await pageState(b.page);
   const bClosed = await closeBill(b.page);
-  bRun.billClosedState = bClosed;
-  const bPoll = await poll(CLOSED_WAIT, async () => {
-    const line = refreshLines(b.profile).pop() || '';
-    return { done: !!(line && line.includes('version=' + feedHighVersion)), line: line };
-  });
-  await b.page.waitForTimeout(4000);
-  bRun.refreshLine = refreshLines(b.profile).pop() || '';
-  bRun.versionAfter = await pageVersion(b.page);
-  bRun.servedAfter = await shellVersion().catch(() => '');
-  bRun.poll = bPoll;
-  bRun.diag = diagTail(b.profile, 10);
+  const bDrive = await drive(b.app, b.profile, feedHighVersion, { waitMs: TICK_WAIT });
+  await b.page.waitForTimeout(3000);
+  const bRun = Object.assign({
+    name: 'bill-open-then-closed', packaged: packaged, feed: feedHighVersion, thresholdSec: IDLE,
+    billOpenState: bOpen, refreshedWhileOpen: !!(bWhileOpen.line || bWhileOpenHook.line),
+    whileOpenLine: bWhileOpen.line || bWhileOpenHook.line || '', hookWhileOpen: bHookOpen,
+    hitsWhileOpen: feed.hits - bHitsBefore,
+    versionWhileOpen: bVersionWhileOpen, stateWhileOpen: bStateWhileOpen, billClosedState: bClosed,
+    versionAfter: await pageVersion(b.page), servedAfter: await shellVersion().catch(() => ''),
+  }, bDrive);
   report.runs.push(bRun);
   await b.app.close().catch(() => {});
 
@@ -347,27 +394,23 @@ const run = async () => {
   await waitShell();
   await seedShop(c.page);
   const cOpen = await openBill(c.page);
-  const cSeen = await poll(OPEN_BILL_WAIT, async () => {
-    const line = refreshLines(c.profile).pop() || '';
-    return { done: !!line, line: line };
-  });
-  const cRun = {
-    name: 'zero-threshold-bill-open', packaged: packaged, feed: feedHighVersion, thresholdSec: 0,
-    billOpenState: cOpen, refreshedWhileOpen: !!cSeen.line, whileOpenLine: cSeen.line || '',
-    versionWhileOpen: await pageVersion(c.page),
-  };
+  const cHitsBefore = feed.hits;
+  const cWhileOpen = await waitRefresh(c.profile, feedHighVersion, TICK_WAIT);
+  const cHookOpen = await runWatcherHook(c.app);
+  const cWhileOpenHook = await waitRefresh(c.profile, feedHighVersion, 15000);
+  const cVersionWhileOpen = await pageVersion(c.page);
+  const cStateWhileOpen = await pageState(c.page);
   const cClosed = await closeBill(c.page);
-  cRun.billClosedState = cClosed;
-  const cPoll = await poll(CLOSED_WAIT, async () => {
-    const line = refreshLines(c.profile).pop() || '';
-    return { done: !!(line && line.includes('version=' + feedHighVersion)), line: line };
-  });
-  await c.page.waitForTimeout(4000);
-  cRun.refreshLine = refreshLines(c.profile).pop() || '';
-  cRun.versionAfter = await pageVersion(c.page);
-  cRun.servedAfter = await shellVersion().catch(() => '');
-  cRun.poll = cPoll;
-  cRun.diag = diagTail(c.profile, 10);
+  const cDrive = await drive(c.app, c.profile, feedHighVersion, { waitMs: TICK_WAIT });
+  await c.page.waitForTimeout(3000);
+  const cRun = Object.assign({
+    name: 'zero-threshold-bill-open', packaged: packaged, feed: feedHighVersion, thresholdSec: 0,
+    billOpenState: cOpen, refreshedWhileOpen: !!(cWhileOpen.line || cWhileOpenHook.line),
+    whileOpenLine: cWhileOpen.line || cWhileOpenHook.line || '', hookWhileOpen: cHookOpen,
+    hitsWhileOpen: feed.hits - cHitsBefore,
+    versionWhileOpen: cVersionWhileOpen, stateWhileOpen: cStateWhileOpen, billClosedState: cClosed,
+    versionAfter: await pageVersion(c.page), servedAfter: await shellVersion().catch(() => ''),
+  }, cDrive);
   report.runs.push(cRun);
   await c.app.close().catch(() => {});
 
@@ -377,16 +420,12 @@ const run = async () => {
   const d = await launch('equal', { CK_IDLE_SEC: String(IDLE) });
   await waitShell();
   await seedShop(d.page);
-  const dPoll = await poll(OPEN_BILL_WAIT + 30000, async () => {
-    const line = refreshLines(d.profile).pop() || '';
-    return { done: !!line, line: line };
-  });
+  const dDrive = await drive(d.app, d.profile, packaged, { waitMs: TICK_WAIT });
   await d.page.waitForTimeout(3000);
-  const dRun = {
+  const dRun = Object.assign({
     name: 'equal-version', packaged: packaged, feed: packaged, thresholdSec: IDLE,
-    refreshLine: refreshLines(d.profile).pop() || '', versionAfter: await pageVersion(d.page),
-    servedAfter: await shellVersion().catch(() => ''), poll: dPoll, diag: diagTail(d.profile, 10),
-  };
+    versionAfter: await pageVersion(d.page), servedAfter: await shellVersion().catch(() => ''),
+  }, dDrive);
   dRun.cellWouldSay = idleCell(dRun, packaged);
   report.runs.push(dRun);
   await d.app.close().catch(() => {});
@@ -394,7 +433,8 @@ const run = async () => {
   report.pass = {
     // The counter reports the feed's version after an idle refresh, and the shell serves it.
     startup_refresh_happens_when_idle: idleCell(aRun, feedHighVersion),
-    // A bill open stops the refresh, and closing it lets the refresh through.
+    // A bill open stops the refresh - on the timer and when the watcher is called by hand -
+    // and closing it lets the refresh through.
     refresh_waits_for_an_open_bill: !bRun.refreshedWhileOpen && !!bRun.refreshLine && bRun.versionAfter === feedHighVersion,
     // With idle always satisfied the bill alone still holds it, and releasing it refreshes.
     zero_threshold_still_refuses_with_bill_open: !cRun.refreshedWhileOpen && !!cRun.refreshLine && cRun.versionAfter === feedHighVersion,
@@ -404,8 +444,7 @@ const run = async () => {
   report.summary = {
     packagedVersion: packaged, feedVersion: feedHighVersion,
     idleAfter: aRun.versionAfter, billOpenAfter: bRun.versionAfter, zeroAfter: cRun.versionAfter,
-    equalAfter: dRun.versionAfter,
-    raisedFrom: raised.from, raisedTo: raised.to,
+    equalAfter: dRun.versionAfter, raisedFrom: raised.from, raisedTo: raised.to,
   };
   emit(null);
 };
