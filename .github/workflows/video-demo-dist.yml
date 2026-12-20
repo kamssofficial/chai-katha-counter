@@ -140,12 +140,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if (-not (Test-Path walkthrough.mp4) -and -not (Test-Path preflight.png)) { Write-Host 'nothing to publish'; exit 0 }
           gh release view video-tmp *> $null
           if ($LASTEXITCODE -ne 0) { gh release create video-tmp --title 'Recording (temporary)' --notes 'temporary handover' --prerelease }
+          if (Test-Path build-tree.txt) { gh release upload video-tmp build-tree.txt --clobber }
           if (Test-Path walkthrough.mp4) { gh release upload video-tmp walkthrough.mp4 --clobber }
           if (Test-Path preflight.png) { gh release upload video-tmp preflight.png --clobber }
           if (Test-Path walkthrough.json) { gh release upload video-tmp walkthrough.json --clobber }
-          if (Test-Path build-tree.txt) { gh release upload video-tmp build-tree.txt --clobber }
           Get-ChildItem -Filter 'profile-*' -ErrorAction SilentlyContinue | ForEach-Object { gh release upload video-tmp $_.FullName --clobber }
-          Write-Host ('uploaded: ' + (Get-Item walkthrough.mp4).Length + ' bytes')
+          Write-Host 'published'
