@@ -224,6 +224,17 @@ try {
     out.bridgeParses = false;
     out.bridgeParseError = String((e && e.message) || e);
   }
+  // A blank second window in front of the counter makes the shop unusable, and it is invisible to
+  // every print cell. Record every window the shell has open at startup, with its title and whether
+  // it is visible, so a window that should not be there is named by the run instead of the recording.
+  out.windowsAtStartup = await one.app.evaluate(async ({ BrowserWindow }) => {
+    try {
+      return BrowserWindow.getAllWindows().map((w) => {
+        const b = w.getBounds();
+        return { title: w.getTitle(), visible: w.isVisible(), x: b.x, y: b.y, width: b.width, height: b.height, focused: w.isFocused() };
+      });
+    } catch (e) { return { error: String((e && e.message) || e) }; }
+  });
   out.ping = await waitLan(page);
   out.seeded = await seedShop(page);
   out.paperWidth = await page.evaluate(() => { try { return thermalPaper().dots; } catch (e) { return -1; } });
@@ -366,6 +377,7 @@ try {
     fallbackMode: fb.mode, fallbackEndToEndMs: fb.ms, fallbackPaper: fb.port && fb.port.size, fallbackPdf: fb.port && fb.port.pdf,
     helperOffMode: helperOff.mode, helperOffPaper: helperOff.port && helperOff.port.size, helperOffPdf: helperOff.port && helperOff.port.pdf,
     pageOrigin: out.origin,
+    windowsAtStartup: out.windowsAtStartup || null,
     docBridgeSrc: out.docBridgeSrc || '',
     pageUserAgent: out.pageUserAgent || '',
     preloadProbe: out.preloadProbe || null,
