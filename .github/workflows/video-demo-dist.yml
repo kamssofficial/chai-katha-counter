@@ -24,11 +24,15 @@ jobs:
         with:
           node-version: '20'
       - name: Fetch the candidate build
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: build
+      - name: Find the counter exe
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh run download ${{ inputs.run_id }} -n ${{ inputs.artifact }} -D build
           Get-ChildItem -Recurse build -Filter '*.exe' | Select-Object FullName,Length | Format-Table -AutoSize | Out-String | Write-Host
           $exe = Get-ChildItem -Recurse build -Filter 'Chai Katha Counter.exe' | Select-Object -First 1
           if (-not $exe) { $exe = Get-ChildItem -Recurse build -Filter '*.exe' | Where-Object { $_.Name -notmatch 'unins|setup|install' } | Select-Object -First 1 }
