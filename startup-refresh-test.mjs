@@ -556,6 +556,11 @@ const run = async () => {
   report.pass.partial_stage_is_not_served = typeof stagedVersion !== 'undefined' && stagedVersion === a2Feed;
   report.pass.locked_directory_does_not_stop_activation = typeof a3Version !== 'undefined' && a3Version === String(Number(a2Feed) + 1) && !!(pruneRun.locked && pruneRun.locked.stillThere === true);
 
+  // The prune block above raised the feed to a higher version for its own activations. Put it back
+  // before the bill cells run: they assert against the feed's original version, and a feed left
+  // higher makes them measure a refresh that was never theirs to see.
+  try { bump(feedHigh, Number(feedHighVersion)); feed.dir = feedHigh; feed.ready = true; } catch (e) { console.log('FEED-RESTORE-ERROR ' + String((e && e.message) || e)); }
+
   // ---- run B: a bill open holds the refresh, closing it releases it.
   const b = await launch('bill', { CK_IDLE_SEC: String(IDLE) });
   await waitShell();
@@ -683,6 +688,12 @@ const run = async () => {
   await e.app.close().catch(() => {});
 
   report.pass = {
+    // The prune, the cold start it survives, a half-written stage that must not be served, and a
+    // directory the shell cannot delete: each is a gate, and each can come out false.
+    prune_keeps_the_newest_three: typeof afterPrune !== 'undefined' && afterPrune.length === 3 && afterPrune.indexOf(Number(a2Feed)) === 0 && afterPrune.indexOf(Number(vA)) === 1,
+    cold_start_serves_the_refreshed_page: typeof coldVersion !== 'undefined' && coldVersion === a2Feed && /source=userData/.test(String(coldDiag)),
+    partial_stage_is_not_served: typeof stagedVersion !== 'undefined' && stagedVersion === a2Feed,
+    locked_directory_does_not_stop_activation: typeof a3Version !== 'undefined' && a3Version === String(Number(a2Feed) + 1) && !!(pruneRun.locked && pruneRun.locked.stillThere === true),
     // The counter reports the feed's version after an idle refresh, and the shell serves it.
     startup_refresh_happens_when_idle: idleCell(aRun, feedHighVersion),
     // A bill open stops the refresh - on the timer and when the watcher is called by hand -
