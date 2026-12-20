@@ -67,7 +67,7 @@ jobs:
         shell: pwsh
         env:
           CK_PROFILE: ${{ runner.temp }}\ck-offline-profile
-          CK_WATCHDOG_MS: '420000'
+          CK_WATCHDOG_MS: '300000'
         run: |
           npm init -y | Out-Null
           npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
@@ -80,6 +80,7 @@ jobs:
           path: |
             offline.json
             offline.png
+            offline-page.png
             offline-shell.log
       - name: Publish the probe
         if: always()
@@ -89,5 +90,5 @@ jobs:
         run: |
           gh release view video-tmp *> $null
           if ($LASTEXITCODE -ne 0) { gh release create video-tmp --title 'Recording (temporary)' --notes 'temporary handover' --prerelease }
-          foreach ($f in @('offline.json','offline.png','offline-shell.log')) { if (Test-Path $f) { gh release upload video-tmp $f --clobber } }
+          foreach ($f in @('offline.json','offline.png','offline-page.png','offline-shell.log')) { if (Test-Path $f) { gh release upload video-tmp $f --clobber } }
           Write-Host 'published'
