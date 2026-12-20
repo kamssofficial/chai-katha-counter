@@ -151,6 +151,7 @@ const billFromThePage = async (page) => {
         const os = (typeof S !== 'undefined' && S && S.orders) || [];
         const last = os[os.length - 1] || {};
         r.order = String(last.id || ''); r.status = String(last.status || '');
+        try { r.orderIds = ((S && S.orders) || []).map(function (o) { return String((o && o.id) || ''); }).filter(Boolean).slice(-4); } catch (e) {}
       } catch (e) {}
     } catch (e) { r.err = String((e && e.message) || e); }
     try { r.seen = window.__ckSeen; } catch (e) {}
@@ -257,6 +258,28 @@ try {
   const two = await launch({ CK_RAW_HELPER: 'off' });
   const off = await billFromThePage(two.page);
   const offDocLines = docLinesFor(off.flow.order);
+  // Which id the cell searched with, and which ids the log actually carries for the document
+  // fallback. Diagnostic only: the pass conditions below are unchanged, so this can explain a
+  // miss without letting a miss through.
+  out.offLookup = (function () {
+    try {
+      const p = diagPath();
+      const lines = p ? fs.readFileSync(p, 'utf8').split(/\r?\n/) : [];
+      const un = lines.filter(function (l) { return l.indexOf('unavailable for ') >= 0; });
+      const docs = lines.filter(function (l) { return l.indexOf('print doc printed ') >= 0; });
+      return {
+        diagFile: p,
+        searched: String(off.flow.order || ''),
+        status: String(off.flow.status || ''),
+        orderIds: off.flow.orderIds || [],
+        docLinesFound: offDocLines.length,
+        unavailableLines: un.length,
+        docPrintedLines: docs.length,
+        lastUnavailable: un.slice(-3).map(function (l) { return l.slice(0, 220); }),
+        lastDocPrinted: docs.slice(-3).map(function (l) { return l.slice(0, 220); }),
+      };
+    } catch (e) { return { err: String((e && e.message) || e) }; }
+  })();
   // What the shell wrote during the helper-off pass, kept so a missing document line explains
   // itself in the report instead of being guessed at.
   try {
