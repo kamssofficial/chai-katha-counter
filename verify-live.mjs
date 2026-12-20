@@ -9,6 +9,8 @@
 // lan-test16.mjs is the offline case and is named offline for that reason.
 import { _electron as electron } from 'playwright';
 import fs from 'fs';
+import { requireShopCutoff, installShopCutoff } from './shop-cutoff.mjs';
+requireShopCutoff();
 
 const EXE = process.env.CK_EXE;
 const LIVE_ORIGIN = 'https://chaikathaapp.kamss.in';
@@ -134,7 +136,7 @@ const launch = async (extraEnv) => {
   await page.waitForLoadState('domcontentloaded');
   await sleep(18000);
   const counter = { blocked: 0 };
-  await guard(page, counter);
+  await installShopCutoff(page, counter);
   return { app: app, page: page, guard: counter };
 };
 
