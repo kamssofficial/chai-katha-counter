@@ -108,10 +108,12 @@ if (!bridge.includes('window.ckPosState(!!why, why)')) {
   }
 }
 
-must(bridge.includes("return 'view';"), 'active bill view reason is missing');
-must(bridge.includes("return 'cart';"), 'active cart reason is missing');
+// The busy reason may already read 'bill': an earlier patch in the chain classifies it. Either
+// spelling is fine - what must not survive is a 'view' or 'cart' reason, because those mean the
+// updater will treat an open bill as a non-blocking screen.
 bridge = bridge.replace("return 'view';", "return 'bill';");
 bridge = bridge.replace("return 'cart';", "return 'bill';");
+must(!bridge.includes("return 'view';") && !bridge.includes("return 'cart';"), 'an active view/cart reason survived the bill classification');
 
 // ---- 4. fail the patch if either invariant was not applied --------------------
 must((main.match(/ipcMain\.(?:on|handle)\('ck:pos-state-ipc'/g) || []).length === 1, 'the built main.js must retain exactly one ck:pos-state-ipc handler');
