@@ -146,7 +146,7 @@ jobs:
         run: |
           npm init -y | Out-Null
           npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
-          node offline-verify.mjs
+          node offline-proof2.mjs
           if (Test-Path offline-report.json) { Get-Content offline-report.json -Raw | Write-Host }
       - name: Printed must mean paper
         shell: pwsh
@@ -154,7 +154,7 @@ jobs:
           CK_PROFILE: ${{ runner.temp }}\print-profile
           CK_PRINT_DRIVER: Generic / Text Only
         run: |
-          node offline-print-states.mjs
+          node print-states2.mjs
           if (Test-Path print-states.json) { Get-Content print-states.json -Raw | Write-Host }
       - uses: actions/upload-artifact@v4
         if: always()
