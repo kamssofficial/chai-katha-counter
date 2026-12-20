@@ -184,8 +184,10 @@ try {
   const page = one.page;
   out.origin = await page.evaluate(() => location.origin);
   out.bridge = await page.evaluate(() => ({ ckPrintDoc: typeof window.ckPrintDoc, stats: typeof window.__ckDocStats }));
-  // The packaged page is served by the shell, so it is the page that still offers the
-  // document bridge. That is a packaged-page fact and is checked as one.
+  // The document bridge was removed by decision: window.print through the shell's gate is the
+  // only path that has ever put bytes on the printer port, and the document post failed in every
+  // run since the bridge started parsing. So the page must not be handed ckPrintDoc on any
+  // origin, and this measures it rather than assuming it.
   out.docBridge = await page.evaluate(() => typeof window.ckPrintDoc === 'function');
   // The bridge is shipped as a string inside pagebridge.js, so the module file parses even when
   // the code the page receives does not. Compile the exported string here, in Node, before any
@@ -376,9 +378,11 @@ try {
     lan_end_to_end_under_600ms: lan.ms > 0 && lan.ms < 600,
     page_prints_under_1000ms: kot.ms > 0 && kot.ms < 1000 && counter.ms > 0 && counter.ms < 1000,
     no_empty_slip: slips.every((c) => (c.slip && c.slip.size > 0)),
-    // The packaged page is the one served by the shell, and it is the page that still offers the
-    // document bridge. Named for what it is so it is never asked of the live origin.
-    packaged_page_offers_the_document_bridge: out.docBridge === true,
+    // The document bridge is gone, and this cell keeps it gone. If a later change hands the page
+    // ckPrintDoc again, the packaged print goes back onto the document path and dies at the print
+    // gate - which is exactly the failure that removed it. The live origin is checked in
+    // verify-live.mjs; this is the packaged page's half of the same rule.
+    page_never_receives_the_document_bridge: out.docBridge === false,
     // And the bridge the page is handed has to compile at all: a string that does not parse
     // installs nothing, so every bridge cell above would be measuring a script that never ran.
     bridge_script_parses: out.bridgeParses === true,
