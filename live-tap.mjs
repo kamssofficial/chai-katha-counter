@@ -5,6 +5,8 @@
 import { _electron as electron } from 'playwright';
 import fs from 'fs';
 import path from 'path';
+import { requireShopCutoff, installShopCutoff } from './shop-cutoff.mjs';
+requireShopCutoff();
 
 const EXE = process.env.CK_EXE;
 const LIVE_ORIGIN = 'https://chaikathaapp.kamss.in';
@@ -37,16 +39,7 @@ try {
   page.setDefaultTimeout(30000);
   await page.waitForLoadState('domcontentloaded');
   await sleep(18000);
-  // A tap must not be able to write to his shop either. The tap only opens a table, but the
-  // shop's database is cut off here too so no later edit to this script can reach it.
-  out.blocked = 0;
-  try {
-    await page.route('**/*', (route) => {
-      const u = String((route.request() && route.request().url()) || '');
-      if (/supabase\.(co|in|net)/i.test(u)) { out.blocked += 1; return route.abort(); }
-      return route.continue();
-    });
-  } catch (e) { out.guardError = String((e && e.message) || e); }
+  await installShopCutoff(page, out);
 
   out.before = await page.evaluate(() => {
     const txt = document.body ? document.body.innerText : '';
