@@ -112,7 +112,7 @@ const bringToFront = async () => {
 };
 const hitTest = async (x, y) => {
   const r = await cmd({ op: 'hit', x: x, y: y });
-  const m = String(r).match(/^ok\s+\d+\s+(-?\d+)\s+root=(-?\d+)/);
+  const m = String(r).match(/^ok\s+(-?\d+)\s+root=(-?\d+)/);
   return m ? Number(m[2]) : -1;
 };
 
@@ -188,6 +188,7 @@ const tap = async (re, label, waitAfter, sel, idx) => {
   await moveTo(p.x, p.y, 650);
   await hold(180);
   let under = await hitTest(p.x, p.y);
+  if (under === -1) { await clickAt(p.x, p.y, 120); await hold(waitAfter || 900); return r.text; }
   if (under !== HWND) {
     await bringToFront();
     await moveTo(p.x, p.y, 400);
