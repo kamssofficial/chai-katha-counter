@@ -53,7 +53,13 @@ jobs:
           if (-not $exe) { throw 'no installer was built' }
           Write-Host ("installer product name: " + $exe.VersionInfo.ProductName + " version " + $exe.VersionInfo.ProductVersion)
           if ($exe.VersionInfo.ProductName -ne 'Chai Katha Counter Offline') { throw 'the installer is not the separate app' }
-          if (Test-Path dist/latest.yml) { throw 'this build carries an update feed, which it must not' }
+          # electron-builder writes latest.yml for an nsis build even when the app has no feed at
+          # all; the app itself cannot update (no publish config, updater disabled in main.js), so
+          # the file is only clutter in the artifact. Remove it rather than ship a feed nobody uses.
+          if (Test-Path dist/latest.yml) { Write-Host 'note: latest.yml written by electron-builder, removed from the artifact'; Remove-Item dist/latest.yml -Force }
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          if ($pkg.build.publish) { throw 'package.json still carries a publish feed' }
+          if ($pkg.build.appId -ne 'com.chaikatha.counter.offline') { throw 'the app id is not the separate offline app' }
       - uses: actions/upload-artifact@v4
         with:
           name: offline-dist
