@@ -1,8 +1,8 @@
 // Does the separate offline counter open to a usable app with no internet, keep the same
 // screens as the live counter, and still print?
 //
-// Two launches on the same profile, so this is the real sequence: a counter that has been
-// used online, then the line drops.
+// Two launches on ONE profile, so this is the real sequence: a counter that has been used
+// online, then the line drops.
 //   warm  - network up: the app is the live site, same address, real board.
 //   cold  - network dead (every outside request goes to a closed proxy): the app must open
 //           from the copy inside the package, on the same address, keeping its name and data,
@@ -30,6 +30,21 @@ async function desktopShot(name) {
   });
 }
 
+// The app opens two windows: the counter and a hidden 80mm receipt window. The receipt
+// window must never be the one measured, so pick by address, never by order.
+async function counterPage(app) {
+  const deadline = Date.now() + 180000;
+  while (Date.now() < deadline) {
+    for (const w of app.windows()) {
+      let u = '';
+      try { u = w.url() || ''; } catch (e) {}
+      if (/chaikathaapp\.kamss\.in|127\.0\.0\.1/.test(u)) return w;
+    }
+    await sleep(1000);
+  }
+  return app.firstWindow({ timeout: 30000 });
+}
+
 async function readPage(page) {
   return page.evaluate(() => {
     const t = document.body ? document.body.innerText : '';
@@ -41,7 +56,7 @@ async function readPage(page) {
       tiles: document.querySelectorAll('.grid.tables > *').length,
       orders: (typeof S !== 'undefined' && S && S.orders) ? S.orders.length : -1,
       menu: (typeof S !== 'undefined' && S && S.menu) ? S.menu.length : -1,
-      nameGate: !!document.querySelector('.ck-name-gate, #ckNameGate'),
+      nameGate: !!document.querySelector('.ck-name-gate, #ckNameGate, .sheet.ckdlg'),
       view: (typeof S !== 'undefined' && S && S.view) || '',
       bridge: { print: typeof window.ckPrintDoc, log: typeof window.ckLog, info: typeof window.ckPrinterInfo },
       text: t.replace(/\s+/g, ' ').slice(0, 300),
@@ -54,14 +69,16 @@ function shellLog(profile) {
 }
 
 async function open(label, offline) {
-  const profile = path.join(ROOT, 'p-' + label);
+  // ONE profile for both runs: the counter the shop has been using, then the same counter
+  // after the line drops. Two profiles would prove nothing about what it keeps.
+  const profile = path.join(ROOT, 'p-counter');
   fs.mkdirSync(profile, { recursive: true });
   const args = ['--no-sandbox'];
   // every request that leaves this PC fails; loopback is untouched, as with a dead line
   if (offline) args.push('--proxy-server=127.0.0.1:9');
   const env = { ...process.env, CK_USERDATA: profile, CK_OFFLINE_WAIT_MS: '2500' };
   const app = await electron.launch({ executablePath: EXE, args, env, timeout: 180000 });
-  const page = await app.firstWindow({ timeout: 180000 });
+  const page = await counterPage(app);
   page.setDefaultTimeout(25000);
   await page.waitForLoadState('domcontentloaded').catch(() => {});
   await sleep(offline ? 14000 : 22000);
@@ -76,7 +93,7 @@ async function open(label, offline) {
       await page.locator('.ck-name-gate input, #ckNameGate input, input').first().fill('Offline Test');
       await page.getByRole('button', { name: /save name/i }).first().click({ timeout: 8000 });
       out.named = true;
-      await sleep(6000);
+      await sleep(7000);
       out.pageAfterName = await readPage(page);
     } catch (e) { out.nameError = String((e && e.message) || e).slice(0, 200); }
   }
@@ -85,6 +102,7 @@ async function open(label, offline) {
     await page.screenshot({ path: 'shots/warm-home.png' }).catch(() => {});
     out.log = shellLog(profile).split('\n').filter(Boolean).slice(-20);
     out.logOfflineServed = (shellLog(profile).match(/offline copy served/g) || []).length;
+    out.logPackaged = /source=package/.test(shellLog(profile));
     await app.close().catch(() => {});
     return out;
   }
