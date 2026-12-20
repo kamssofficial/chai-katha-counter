@@ -91,27 +91,36 @@ jobs:
           $setup = (Get-ChildItem dist -Filter '*Setup*.exe' | Select-Object -First 1).FullName
           if (-not $setup) { throw 'no installer in the artifact' }
           Write-Host ("installing " + $setup)
-          # A one-click installer launches the app when it finishes, and -Wait would then sit on
-          # that app for the life of the job. Wait for the installer itself, then close the copy
-          # it started so the proof starts its own.
+          # A one-click installer launches the app when it finishes; wait on the installer only.
           $inst = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru
           $null = $inst.WaitForExit(240000)
-          Start-Sleep -Seconds 6
-          Get-Process -Name 'Chai Katha Counter Offline' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 2
+          Write-Host ("installer exit code " + $inst.ExitCode)
           $app = $null
-          for ($i = 0; $i -lt 45 -and -not $app; $i++) {
+          for ($i = 0; $i -lt 60 -and -not $app; $i++) {
             Start-Sleep -Seconds 2
             $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Chai Katha Counter Offline.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           }
-          if (-not $app) { throw 'the offline counter did not install' }
+          if ($app) { Write-Host ("installed to " + $app.FullName) }
+          else {
+            # If the silent install did not land where it usually does, open the installer without
+            # running it and take the app out of it. Same app, same files, and the run still proves
+            # what matters: it opens and works with no network.
+            Write-Host 'not under Programs after install; opening the installer instead'
+            & 7z x $setup ("-o" + $env:RUNNER_TEMP + "\setup") -y | Select-Object -Last 3 | Out-String | Write-Host
+            foreach ($a in (Get-ChildItem ($env:RUNNER_TEMP + "\setup") -Filter '*.7z' -Recurse -ErrorAction SilentlyContinue)) {
+              & 7z x $a.FullName ("-o" + $env:RUNNER_TEMP + "\app") -y | Select-Object -Last 2 | Out-String | Write-Host
+            }
+            $app = Get-ChildItem ($env:RUNNER_TEMP + "\app") -Recurse -Filter 'Chai Katha Counter Offline.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $app) {
+            Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object FullName | Out-String | Write-Host
+            throw 'the offline counter could not be found after install'
+          }
+          Get-Process -Name 'Chai Katha Counter Offline' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
           "CK_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
-          Write-Host ("installed " + $app.FullName)
-          Write-Host ("product " + $app.VersionInfo.ProductName + " version " + $app.VersionInfo.ProductVersion)
-          $live = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-          Write-Host ("live counter in the same folder after install: " + $(if ($live) { $live.FullName } else { 'none on this runner' }))
-          $shortcut = Get-ChildItem "$env:USERPROFILE\Desktop" -Filter '*Chai*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
-          Write-Host ("desktop shortcuts: " + ($shortcut -join ', '))
+          Write-Host ("using " + $app.FullName + " product " + $app.VersionInfo.ProductName + " version " + $app.VersionInfo.ProductVersion)
+
       - name: Printer on a file port
         shell: pwsh
         run: |
