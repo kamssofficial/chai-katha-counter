@@ -12,6 +12,9 @@
 //   refresh_waits_for_an_open_bill                bill open           -> no refresh; bill closed -> refresh
 //   zero_threshold_still_refuses_with_bill_open   CK_IDLE_SEC=0, bill open -> still no refresh, then refresh after close
 //   equal_version_does_not_refresh                feed version equal  -> the feed is asked, the refresh is refused on the version
+//   activation_aborts_when_a_bill_opens           bill opened mid-download -> no activation, old copy still served
+//   activation_keeps_the_bill_intact              the bill is still there, on the old copy
+//   activation_retries_on_the_next_idle_window    bill closed -> the refresh lands
 //
 // The shell's own watcher runs on a 60s timer. Each run first gives the timer its chance to
 // fire on its own; if nothing happens the test asks the shell for the reason (the real
@@ -80,6 +83,8 @@ const emit = (why) => {
     refreshedWhileOpen: r.refreshedWhileOpen, equalRefusedWithEvidence: r.equalRefusedWithEvidence,
     idleSeconds: r.shell && r.shell.idleSeconds, busy: r.shell && r.shell.busy,
     originLine: r.originLine, failures: (r.failures || []).slice(-3),
+    abort: r.abort || null, retry: r.retry ? { refreshLine: r.retry.refreshLine, hits: r.retry.hits, timerDone: !!(r.retry.timer && r.retry.timer.done), hook: r.retry.hook || null } : null,
+    siteVersionsAfter: r.siteVersionsAfter || null,
   }));
   const ordered = { pass: report.pass, summary: report.summary || null, runs: slim, fatal: report.fatal };
   console.log('STARTUPREFRESH ' + JSON.stringify(ordered));
@@ -95,14 +100,17 @@ if (!EXE || !fs.existsSync(EXE)) emit('no counter exe at CK_EXE=' + EXE);
 
 // ---------------------------------------------------------------- the feed
 
-const feed = { dir: '', ready: false, hits: 0, asked: [] };
-const server = http.createServer((req, res) => {
+const feed = { dir: '', ready: false, hits: 0, asked: [], delayMs: 0 };
+const server = http.createServer(async (req, res) => {
   const rel = decodeURIComponent(String(req.url || '/').split('?')[0]).replace(/^\/+/, '') || 'index.html';
   if (!feed.ready) { res.writeHead(503, { 'cache-control': 'no-store' }); res.end('feed not ready'); return; }
   feed.hits++;
   if (feed.asked.length < 40 && !feed.asked.includes(rel)) feed.asked.push(rel);
   const file = path.join(feed.dir, rel);
   if (!path.resolve(file).startsWith(path.resolve(feed.dir))) { res.writeHead(403); res.end('no'); return; }
+  // A slow feed is how a bill gets opened inside the download, between the shell's idle
+  // check before it starts and the checks before it activates what it downloaded.
+  if (feed.delayMs) await sleep(feed.delayMs);
   fs.readFile(file, (err, buf) => {
     if (err) { res.writeHead(404, { 'cache-control': 'no-store' }); res.end('no'); return; }
     res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
@@ -280,6 +288,11 @@ const updateLog = (profile) => {
 const refreshLines = (profile) => diag(profile).filter((l) => /live page refreshed and activated version=/.test(l));
 const originLine = (profile) => diag(profile).filter((l) => /idle refresh origin:/.test(l)).pop() || '';
 const refreshFailures = (profile) => updateLog(profile).filter((l) => /packaged-page refresh failed|fresh reload/.test(l));
+// What the shell has in its own site-versions folder. A staged copy left there after an abort
+// would be picked up as the newest page on the next launch, so it is worth recording.
+const siteVersions = (profile) => {
+  try { return fs.readdirSync(path.join(profile, 'site-versions')); } catch (e) { return []; }
+};
 
 // What the shell itself thinks: the real idle seconds, the env it got, and whether the page
 // has ever reported its busy state. This is what tells a shell fault from a test fault.
@@ -449,6 +462,58 @@ const run = async () => {
   report.runs.push(dRun);
   await d.app.close().catch(() => {});
 
+  // ---- run E: the activation safety. A bill is opened while the download is in flight, so
+  // the shell's own checks have to abort before it switches the served copy. Three things
+  // must hold: the refresh aborts, the bill survives untouched on the old copy, and the next
+  // idle window retries and lands.
+  const e = await launch('activation', { CK_IDLE_SEC: String(IDLE) });
+  await waitShell();
+  await seedShop(e.page);
+  feed.dir = feedHigh;
+  feed.delayMs = 200;
+  feed.ready = true;
+  const eHitsBefore = feed.hits;
+  const eHook = e.app.evaluate(async () => {
+    const t0 = Date.now();
+    try { await globalThis.__ckIdleWatch(); return { ok: true, ms: Date.now() - t0 }; }
+    catch (err) { return { ok: false, ms: Date.now() - t0, err: String((err && err.message) || err) }; }
+  });
+  // Open the bill as soon as the shell has started downloading, not on a guessed delay.
+  let eServedFirst = 0;
+  for (let i = 0; i < 120; i++) {
+    eServedFirst = feed.hits - eHitsBefore;
+    if (eServedFirst >= 2) break;
+    await sleep(100);
+  }
+  const eOpen = await openBill(e.page);
+  const eHookResult = await eHook;
+  await sleep(3000);
+  const eAbort = {
+    served: await shellVersion().catch((err) => 'shell: ' + String(err && err.message)),
+    version: await pageVersion(e.page),
+    state: await pageState(e.page),
+    refreshLine: refreshLines(e.profile).pop() || '',
+    failures: refreshFailures(e.profile).slice(-4),
+    siteVersions: siteVersions(e.profile),
+    servedFirst: eServedFirst,
+    hook: eHookResult,
+  };
+  const eRun = Object.assign({ name: 'bill-opens-during-download', packaged: packaged, feed: feedHighVersion, thresholdSec: IDLE, billOpenState: eOpen, abort: eAbort }, { hits: feed.hits - eHitsBefore });
+  report.runs.push(eRun);
+
+  // The next idle window: close the bill, take the delay off the feed, and let the shell retry.
+  feed.delayMs = 0;
+  const eClosed = await closeBill(e.page);
+  const eDrive = await drive(e.app, e.profile, feedHighVersion, { waitMs: TICK_WAIT });
+  await e.page.waitForTimeout(3000);
+  eRun.billClosedState = eClosed;
+  eRun.retry = eDrive;
+  eRun.versionAfter = await pageVersion(e.page);
+  eRun.servedAfter = await shellVersion().catch(() => '');
+  eRun.refreshLine = refreshLines(e.profile).pop() || '';
+  eRun.siteVersionsAfter = siteVersions(e.profile);
+  await e.app.close().catch(() => {});
+
   report.pass = {
     // The counter reports the feed's version after an idle refresh, and the shell serves it.
     startup_refresh_happens_when_idle: idleCell(aRun, feedHighVersion),
@@ -457,6 +522,15 @@ const run = async () => {
     refresh_waits_for_an_open_bill: !bRun.refreshedWhileOpen && !!bRun.refreshLine && bRun.versionAfter === feedHighVersion,
     // With idle always satisfied the bill alone still holds it, and releasing it refreshes.
     zero_threshold_still_refuses_with_bill_open: !cRun.refreshedWhileOpen && !!cRun.refreshLine && cRun.versionAfter === feedHighVersion,
+    // A bill opened mid-download: the shell must abort, keep serving the old copy, and leave
+    // the bill exactly as it was. All three, or the activation is not safe.
+    activation_aborts_when_a_bill_opens: !eAbort.refreshLine && eAbort.served === packaged &&
+      eAbort.version === packaged && eAbort.servedFirst >= 2,
+    activation_keeps_the_bill_intact: eAbort.state && eAbort.state.cart === 1 && eAbort.state.view === 'order' &&
+      eAbort.version === packaged,
+    // And the next idle window has to finish the job.
+    activation_retries_on_the_next_idle_window: !!eRun.refreshLine && eRun.versionAfter === feedHighVersion &&
+      eRun.servedAfter === feedHighVersion,
     // The feed is not newer: the refresh must have been attempted - the feed asked - and
     // refused on the version, not skipped because nothing runs. A run where the feed is
     // never asked fails this cell even though the version also stays put.
@@ -467,6 +541,8 @@ const run = async () => {
     packagedVersion: packaged, feedVersion: feedHighVersion,
     idleAfter: aRun.versionAfter, billOpenAfter: bRun.versionAfter, zeroAfter: cRun.versionAfter,
     equalAfter: dRun.versionAfter, raisedFrom: raised.from, raisedTo: raised.to,
+    activationAbortServed: eAbort.served, activationAbortVersion: eAbort.version,
+    activationRetryAfter: eRun.versionAfter, activationStaged: eAbort.siteVersions,
   };
   emit(null);
 };
