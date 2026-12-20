@@ -239,8 +239,23 @@ const ensureClickable = async () => {
       try { main.setBounds({ x: 0, y: 0, width: s2.w, height: s2.h }); } catch (e) {}
     }, sz).catch(() => {});
     await hold(1300);
+    // The evidence for a width fault: the card's own box, and what the page itself says is under
+    // the middle of it.
+    const at = await page.evaluate(() => {
+      const b = document.querySelector('.grid.tables button');
+      if (!b) return 'no card';
+      const r = b.getBoundingClientRect();
+      const cx = Math.round(r.x + r.width / 2), cy = Math.round(r.y + r.height / 2);
+      const el = document.elementFromPoint(cx, cy);
+      return {
+        viewport: window.innerWidth + 'x' + window.innerHeight,
+        card: Math.round(r.x) + ',' + Math.round(r.y) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height),
+        centre: cx + ',' + cy,
+        under: el ? (el.tagName.toLowerCase() + '#' + (el.id || '') + '.' + String(el.className || '').slice(0, 40)) : 'nothing',
+      };
+    }).catch((e) => 'probe failed ' + String(e && e.message));
     const r = await tryClick(5000);
-    tried.push(sz.w + 'x' + sz.h + ': ' + (r.ok ? 'clickable' : 'blocked ' + (r.err || '')));
+    tried.push(sz.w + 'x' + sz.h + ' | ' + JSON.stringify(at) + ' | ' + (r.ok ? 'opened the table' : 'did not open: ' + (r.err || '')));
     if (r.ok) {
       await findWindow();
       const o = await setOrigin();
