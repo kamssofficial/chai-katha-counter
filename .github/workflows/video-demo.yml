@@ -9,7 +9,7 @@ on:
         required: false
         default: 'VIDEO 1,VIDEO 2'
 permissions:
-  contents: read
+  contents: write
   actions: read
 jobs:
   record:
@@ -78,3 +78,15 @@ jobs:
           path: |
             walkthrough.mp4
             walkthrough.json
+
+      - name: Publish the recording to a temporary release
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if (-not (Test-Path walkthrough.mp4)) { Write-Host 'no video to publish'; exit 0 }
+          gh release view video-tmp *> $null
+          if ($LASTEXITCODE -ne 0) { gh release create video-tmp --title 'Recording (temporary)' --notes 'temporary handover' --prerelease }
+          gh release upload video-tmp walkthrough.mp4 --clobber
+          Write-Host ('uploaded: ' + (Get-Item walkthrough.mp4).Length + ' bytes')
