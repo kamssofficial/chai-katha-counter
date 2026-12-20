@@ -160,6 +160,48 @@ const offlineBlock = [
 main = main.replace(serveFn, offlineBlock);
 
 // 2f. arm it before the window is created
+// ---- 2f2. window.print must answer with the same verdict ------------------------------
+// The page's fallback print path. It used to report whatever Chromium said, which is success
+// as soon as the spooler takes the job; now it reports what the spooler says.
+const oldPosPrint = [
+  "ipcMain.handle('pos:print', async (event) => {",
+  "  if (!fromMain(event)) return { ok: false, reason: 'not allowed' };",
+  '  const wc = event.sender;',
+  '  const base = { printBackground: true, preferCSSPageSize: true };',
+  '  ckPrintInFlight++;',
+  '  return new Promise((resolve) => {',
+  '    const done = (v) => { ckPrintInFlight = Math.max(0, ckPrintInFlight - 1); resolve(v); };',
+  "    wc.print({ ...base, silent: true, deviceName: '' }, (ok, reason) => {",
+  '      if (ok) return done({ ok: true });',
+  '      wc.print({ ...base, silent: false }, (ok2, reason2) =>',
+  '        done({ ok: ok2, fallback: true, reason: reason || reason2 })',
+  '      );',
+  '    });',
+  '  });',
+  '});',
+].join('\n');
+must(main.includes(oldPosPrint), 'the pos:print handler is not the one this patch expects');
+main = main.replace(oldPosPrint, [
+  "ipcMain.handle('pos:print', async (event) => {",
+  "  if (!fromMain(event)) return { ok: false, reason: 'not allowed' };",
+  '  const wc = event.sender;',
+  '  const base = { printBackground: true, preferCSSPageSize: true };',
+  '  ckPrintInFlight++;',
+  '  const before = globalThis.__ckSpool ? await globalThis.__ckSpool() : { ok: true, unverified: \'no spooler check\' };',
+  '  const res = await new Promise((resolve) => {',
+  '    const done = (v) => { ckPrintInFlight = Math.max(0, ckPrintInFlight - 1); resolve(v); };',
+  "    wc.print({ ...base, silent: true, deviceName: '' }, (ok, reason) => {",
+  '      if (ok) return done({ ok: true });',
+  '      wc.print({ ...base, silent: false }, (ok2, reason2) =>',
+  '        done({ ok: ok2, fallback: true, reason: reason || reason2 })',
+  '      );',
+  '    });',
+  '  });',
+  '  if (!res.ok) return res;',
+  '  return globalThis.__ckVerifyPrinted ? await globalThis.__ckVerifyPrinted(before, res) : res;',
+  '});',
+].join('\n'));
+
 const winAnchor = "keepFile = path.join(app.getPath('userData'), 'ck-keep.json');\n    createWindow();";
 must(main.includes(winAnchor), 'the createWindow anchor was not found');
 main = main.replace(winAnchor, [
@@ -190,40 +232,54 @@ main = main.replace(winAnchor, [
   '    });',
   "    const ckBadPrinter = (s) => /paused|offline|error|paper|not available|no toner|jam|door open/i.test(String(s || ''));",
   "    const ckBadJob = (s) => /error|blocked|offline|paper|paused|retained|deleted/i.test(String(s || ''));",
+  '    // One answer to "did paper come out": used by every print path in this build.',
+  '    const ckVerifyPrinted = async (before, res) => {',
+  '      const t0 = Date.now();',
+  '      if (before.ok === false) { ckDiag(\'print not confirmed: no usable printer\'); return { ok: false, reason: \'no printer\', spool: before }; }',
+  '      if (ckBadPrinter(before.status)) { ckDiag(\'print not confirmed: printer \' + before.status); return { ok: false, reason: \'printer \' + before.status, spool: before }; }',
+  '      const beforeIds = new Set((before.jobs || []).map((j) => String(j.id)));',
+  '      let last = before;',
+  '      const deadline = Date.now() + Number(process.env.CK_PRINT_VERIFY_MS || 8000);',
+  '      while (Date.now() < deadline) {',
+  '        last = await ckSpool();',
+  '        if (last.ok === false) { ckDiag(\'print not confirmed: the printer went away\'); return { ok: false, reason: \'no printer\', spool: last }; }',
+  '        if (ckBadPrinter(last.status)) { ckDiag(\'print not confirmed: printer \' + last.status); return { ok: false, reason: \'printer \' + last.status, spool: last }; }',
+  '        const jobs = last.jobs || [];',
+  '        const bad = jobs.find((j) => ckBadJob(j.status));',
+  '        if (bad) { ckDiag(\'print not confirmed: job \' + bad.status); return { ok: false, reason: \'job \' + bad.status, spool: last }; }',
+  '        const mine = jobs.filter((j) => !beforeIds.has(String(j.id)));',
+  '        if (mine.length === 0) {',
+  '          const ms = Date.now() - t0;',
+  '          ckDiag(\'print confirmed: nothing left in the queue after \' + ms + \'ms\');',
+  '          return Object.assign({}, res, { ok: true, verified: { ms: ms, printer: last.printer, spoolMs: last.ms } });',
+  '        }',
+  '        await new Promise((r) => setTimeout(r, 120));',
+  '      }',
+  '      ckDiag(\'print not confirmed: the job was still in the queue after \' + (Date.now() - t0) + \'ms\');',
+  '      return { ok: false, reason: \'still printing\', spool: last };',
+  '    };',
+  '    globalThis.__ckSpool = ckSpool; globalThis.__ckVerifyPrinted = ckVerifyPrinted;',
   '    Object.defineProperty(globalThis, \'__ckPrintDocHandler\', {',
   '      configurable: true,',
   '      get() {',
   '        return async (html) => {',
-  "          if (process.env.CK_PRINT_HTML) { try { fs.writeFileSync(process.env.CK_PRINT_HTML, String(html || '')); } catch (e) {} }",
+  '          if (process.env.CK_PRINT_HTML) { try { fs.writeFileSync(process.env.CK_PRINT_HTML, String(html || \'\')); } catch (e) {} }',
   '          const before = await ckSpool();',
-  '          const t0 = Date.now();',
-  "          const res = typeof ckRealDocHandler === 'function' ? await ckRealDocHandler(html) : { ok: false, reason: 'no print handler' };",
+  '          const res = typeof ckRealDocHandler === \'function\' ? await ckRealDocHandler(html) : { ok: false, reason: \'no print handler\' };',
   '          if (!res || !res.ok) { ckDiag(\'print refused before the spooler: \' + ((res && res.reason) || \'unknown\')); return res; }',
-  '          if (before.ok === false) { ckDiag(\'print not confirmed: no usable printer\'); return { ok: false, reason: \'no printer\', spool: before }; }',
-  '          if (ckBadPrinter(before.status)) { ckDiag(\'print not confirmed: printer \' + before.status); return { ok: false, reason: \'printer \' + before.status, spool: before }; }',
-  '          const beforeIds = new Set((before.jobs || []).map((j) => String(j.id)));',
-  '          let last = before;',
-  '          const deadline = Date.now() + Number(process.env.CK_PRINT_VERIFY_MS || 8000);',
-  '          while (Date.now() < deadline) {',
-  '            last = await ckSpool();',
-  '            if (last.ok === false) { ckDiag(\'print not confirmed: the printer went away\'); return { ok: false, reason: \'no printer\', spool: last }; }',
-  '            if (ckBadPrinter(last.status)) { ckDiag(\'print not confirmed: printer \' + last.status); return { ok: false, reason: \'printer \' + last.status, spool: last }; }',
-  '            const jobs = last.jobs || [];',
-  '            const bad = jobs.find((j) => ckBadJob(j.status));',
-  '            if (bad) { ckDiag(\'print not confirmed: job \' + bad.status); return { ok: false, reason: \'job \' + bad.status, spool: last }; }',
-  '            const mine = jobs.filter((j) => !beforeIds.has(String(j.id)));',
-  '            if (mine.length === 0) {',
-  '              const ms = Date.now() - t0;',
-  '              ckDiag(\'print confirmed: nothing left in the queue after \' + ms + \'ms\');',
-  '              return Object.assign({}, res, { verified: { ms: ms, printer: last.printer, spoolMs: last.ms } });',
-  '            }',
-  '            await new Promise((r) => setTimeout(r, 120));',
-  '          }',
-  '          ckDiag(\'print not confirmed: the job was still in the queue after \' + (Date.now() - t0) + \'ms\');',
-  '          return { ok: false, reason: \'still printing\', spool: last };',
+  '          return await ckVerifyPrinted(before, res);',
   '        };',
   '      },',
   '      set(fn) { ckRealDocHandler = fn; },',
+  '    });',
+  '    // 0.2.0: the page asks for a print through this channel and waits for the answer.',
+  '    // Without a handler here the page fell back to window.print, which answers nothing and',
+  '    // let a bill call itself printed with no paper behind it.',
+  "    ipcMain.handle('ck:print-doc', async (event, html) => {",
+  '      if (!fromMain(event)) return { ok: false, reason: \'not allowed\' };',
+  '      const h = globalThis.__ckPrintDocHandler;',
+  '      if (typeof h !== \'function\') return { ok: false, reason: \'no print handler\' };',
+  '      try { return await h(String(html || \'\')); } catch (e) { return { ok: false, reason: String((e && e.message) || e) }; }',
   '    });',
   '    createWindow();',
 ].join('\n'));
@@ -263,6 +319,78 @@ pre = pre.replace(preAnchor, [
 ].join('\n'));
 write('preload.js', pre);
 must(pre.includes("sendSync('ck:offline-mode')"), 'the preload offline flag did not apply');
+
+
+// ---- 2h. printed must mean paper on the page side too -------------------------------
+// The page marks a bill printed as soon as its print call comes back. Two paths reach the
+// printer: the receipt-document bridge (answers a real result) and window.print (answers
+// nothing at all, so the page assumed success). Both now answer, and the page acts on the
+// answer it already knows how to show: the bill stays open, the failure is on screen with a
+// retry, and the order is not marked billed.
+let app = read('site/app.js');
+
+// (1) the preload's window.print reports the shell's verdict instead of firing afterprint blind
+let pre2 = read('preload.js');
+const oldPrint = [
+  'window.print = function () {',
+  "  ipcRenderer.invoke('pos:print').finally(() => {",
+].join('\n');
+must(pre2.includes(oldPrint), 'the preload window.print replacement was not found');
+pre2 = pre2.replace(oldPrint, [
+  'window.print = function () {',
+  "  window.__ckPrintOk = null;",
+  "  ipcRenderer.invoke('pos:print').then((r) => { window.__ckPrintOk = !!(r && r.ok); window.__ckPrintResult = r || null; })",
+  '    .catch(() => { window.__ckPrintOk = false; })',
+  '    .finally(() => {',
+].join('\n'));
+const oldFinally = [
+  '    setTimeout(() => window.dispatchEvent(new Event(\'afterprint\')), 250);',
+  '  });',
+  '};',
+].join('\n');
+must(pre2.includes(oldFinally), 'the preload afterprint timer was not found');
+pre2 = pre2.replace(oldFinally, [
+  "      setTimeout(() => window.dispatchEvent(new Event('afterprint')), 250);",
+  '    });',
+  '};',
+].join('\n'));
+write('preload.js', pre2);
+must(pre2.includes('window.__ckPrintOk'), 'the preload print verdict did not apply');
+
+// (2) the receipt-document bridge sets the same verdict
+const oldDoc = "  try { return ipcRenderer.invoke('ck:print-doc', String(html || '')); } catch (e) { return Promise.resolve({ ok: false, reason: 'no bridge' }); }";
+must(pre2.includes(oldDoc), 'the preload ckPrintDoc bridge was not found');
+const newDoc = [
+  '  try {',
+  "    return ipcRenderer.invoke('ck:print-doc', String(html || '')).then((r) => {",
+  '      window.__ckPrintOk = !!(r && r.ok);',
+  '      window.__ckPrintResult = r || null;',
+  '      return r;',
+  '    }).catch((e) => {',
+  '      window.__ckPrintOk = false;',
+  '      return { ok: false, reason: String((e && e.message) || e) };',
+  '    });',
+  "  } catch (e) { window.__ckPrintOk = false; return Promise.resolve({ ok: false, reason: 'no bridge' }); }",
+].join('\n');
+pre2 = pre2.replace(oldDoc, newDoc);
+write('preload.js', pre2);
+
+// (3) station mode: a failed print must not be reported as a printed bill
+const oldStation = 'if(S.settings.stationMode){try{for(const job of jobs)await doPrintHTML(job);return true}catch(e){toast("Print failed");return false}}';
+must(app.includes(oldStation), 'the stationMode print branch was not found');
+app = app.replace(oldStation, 'if(S.settings.stationMode){try{for(const job of jobs){const _ok=await doPrintHTML(job);if(_ok===false){toast("Print not confirmed");return false}}return true}catch(e){toast("Print failed");return false}}');
+
+// (4) the receipt-document path: carry the shell verdict out as the print result
+const oldDocCall = 'await window.ckPrintDoc(doc);t.printReturnAt=Date.now();';
+must(app.includes(oldDocCall), 'the receipt-document call was not found');
+app = app.replace(oldDocCall, 'const _r=await window.ckPrintDoc(doc);t.printReturnAt=Date.now();window.__ckPrintOk=!!(_r&&_r.ok!==false);if(_r&&_r.ok===false){t.doneBy="print-not-confirmed";ckTimingMark("printDone",t);ckTimingFlush(t);try{toast("Print not confirmed")}catch(_){}return false}');
+
+const oldTail = '}).finally(()=>{pendingPrints--;maybeApplyStationUpdate()});printChain=task;return task}';
+must(app.includes(oldTail), 'the print chain tail was not found');
+app = app.replace(oldTail, '}).then(()=>{if(window.__ckPrintOk===false){try{toast("Print not confirmed")}catch(_){}return false}return true}).finally(()=>{pendingPrints--;maybeApplyStationUpdate()});printChain=task;return task}');
+
+write('site/app.js', app);
+must(app.includes('window.__ckPrintOk'), 'the page print verdict did not apply');
 
 const page = JSON.parse(read('site/version.json')).version;
 console.log('OFFLINE PACK OK: ' + NAME + ' ' + VERSION + ', appId ' + APP_ID + ', page build ' + page + ', no update feed, own profile, offline copy armed');

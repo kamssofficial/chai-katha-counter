@@ -49,6 +49,8 @@ const boardState = (page) => page.evaluate(() => {
     printedOrders: printed,
     printedCards: document.querySelectorAll('button').length && printed,
     view: (typeof S !== 'undefined' && S && S.view) || '',
+    failMsg: (() => { try { const el = document.querySelector('.ckfailmsg'); return el ? (el.innerText || '').replace(/\s+/g, ' ').slice(0, 140) : ''; } catch (e) { return ''; } })(),
+    retryBtn: (() => { try { return [...document.querySelectorAll('.ckfailmsg button')].map((b) => (b.innerText || '').trim()).join('|'); } catch (e) { return ''; } })(),
     tables: document.querySelectorAll('.grid.tables > *').length,
     text: (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 160),
   };
@@ -131,6 +133,13 @@ async function runCase(name, setup, table) {
     await sleep(1500);
     out.after = await boardState(page);
     out.markedPrinted = out.after.printedOrders > (out.before.printedOrders || 0);
+    out.ms_to_marked = marked ? Date.now() - t0 : -1;
+    out.pagePrint = await page.evaluate(async () => {
+      const before = { ok: window.__ckPrintOk, at: Date.now() };
+      try { window.print(); } catch (e) { return { error: String((e && e.message) || e) }; }
+      await new Promise((r) => setTimeout(r, 7000));
+      return { ok: window.__ckPrintOk, result: window.__ckPrintResult || null, askedAt: before.at, ms: Date.now() - before.at };
+    }).catch((e) => ({ error: String(e).slice(0, 160) }));
     out.printerAfter = await printerStatus();
     out.log = (() => { try { return fs.readFileSync(path.join(profile, 'ck-diagnostic.log'), 'utf8').split('\n').filter((l) => /print|spool|confirm/i.test(l)).slice(-12); } catch (e) { return []; } })();
     await page.screenshot({ path: 'shots/print-' + name + '.png' }).catch(() => {});
@@ -184,6 +193,11 @@ const mi = report.cases.missing || {};
 const er = report.cases.error || {};
 report.pass = {
   healthy_prints: !!h.markedPrinted,
+  healthy_window_print_ok: !!(h.pagePrint && h.pagePrint.ok === true),
+  paused_window_print_false: !!(pz.pagePrint && pz.pagePrint.ok === false),
+  missing_window_print_false: !!(mi.pagePrint && mi.pagePrint.ok === false),
+  error_window_print_false: !!(er.pagePrint && er.pagePrint.ok === false),
+  paused_shows_failure: !!(pz.after && (pz.after.failMsg || pz.after.retryBtn)),
   healthy_paper_bytes: (h.paper_bytes || 0) > 0,
   paused_not_marked: pz.markedPrinted === false,
   paused_bill_stays: (pz.after && pz.after.orders || 0) > 0,
@@ -198,9 +212,9 @@ save();
 console.log('PRINTSTATES ' + JSON.stringify(report).slice(0, 12000));
 console.log('::error title=PRINTSTATES::' + JSON.stringify({
   verdict: report.verdict, pass: report.pass,
-  healthy: { marked: h.markedPrinted, paper: h.paper_bytes, ms: h.ms_to_paper, after: h.after },
-  paused: { marked: pz.markedPrinted, after: pz.after, second: pz.afterSecond, log: pz.log },
-  missing: { marked: mi.markedPrinted, after: mi.after },
-  error: { marked: er.markedPrinted, after: er.after, log: er.log },
+  healthy: { marked: h.markedPrinted, paper: h.paper_bytes, ms_to_paper: h.ms_to_paper, ms_to_marked: h.ms_to_marked, windowPrint: h.pagePrint, after: h.after },
+  paused: { marked: pz.markedPrinted, windowPrint: pz.pagePrint, after: pz.after, second: pz.afterSecond, log: pz.log },
+  missing: { marked: mi.markedPrinted, windowPrint: mi.pagePrint, after: mi.after },
+  error: { marked: er.markedPrinted, windowPrint: er.pagePrint, after: er.after, log: er.log },
 }).slice(0, 14000));
 setTimeout(() => process.exit(0), 500);
