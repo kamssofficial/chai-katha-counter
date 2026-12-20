@@ -161,6 +161,20 @@ try {
   }, DEMO).catch((e) => 'seed failed ' + String(e && e.message));
   await sleep(1200);
 
+  // Two things must be true before a single frame is recorded: the board drew, and the helper
+  // answers. Either failing is a stop, not a broken take.
+  out.preflight = await page.evaluate(() => ({
+    tableButtons: document.querySelectorAll('.grid.tables button').length,
+    seesD1: /(^|\n)D1(\n|$)/.test(document.body.innerText || ''),
+    items: (window.S && (S.menu || []).length) || 0,
+    shop: (window.S && S.settings && S.settings.shopName) || '',
+    head: (document.body.innerText || '').slice(0, 120),
+  })).catch((e) => ({ err: String((e && e.message) || e) }));
+  if (!out.preflight || !out.preflight.seesD1 || !out.preflight.items) {
+    emit(new Error('the board did not draw, so nothing was recorded: ' + JSON.stringify(out.preflight)));
+    process.exit(0);
+  }
+
   out.helper = await helperAlive();
   if (out.helper !== 'ok') { emit(new Error('the input helper is not answering: ' + out.helper)); process.exit(0); }
 
