@@ -179,13 +179,19 @@ try {
 
   // Two things must be true before a single frame is recorded: the board drew, and the helper
   // answers. Either failing is a stop, not a broken take.
-  out.preflight = await page.evaluate(() => ({
-    tableButtons: document.querySelectorAll('.grid.tables button').length,
-    seesD1: /(^|\n)D1(\n|$)/.test(document.body.innerText || ''),
-    items: (window.S && (S.menu || []).length) || 0,
-    shop: (window.S && S.settings && S.settings.shopName) || '',
-    head: (document.body.innerText || '').slice(0, 120),
-  })).catch((e) => ({ err: String((e && e.message) || e) }));
+  // S is a script-scope binding in this page, not a property of window, so it is read bare.
+  out.preflight = await page.evaluate(() => {
+    let items = -1, shop = '';
+    try { items = (typeof S !== 'undefined' && S && S.menu) ? S.menu.length : -1; } catch (e) { items = -2; }
+    try { shop = (typeof S !== 'undefined' && S && S.settings && S.settings.shopName) || ''; } catch (e) {}
+    return {
+      tableButtons: document.querySelectorAll('.grid.tables button').length,
+      seesD1: /(^|\n)D1(\n|$)/.test(document.body.innerText || ''),
+      items: items,
+      shop: shop,
+      head: (document.body.innerText || '').slice(0, 120),
+    };
+  }).catch((e) => ({ err: String((e && e.message) || e) }));
   if (!out.preflight || !out.preflight.seesD1 || !out.preflight.items) {
     emit(new Error('the board did not draw, so nothing was recorded: ' + JSON.stringify(out.preflight)));
     process.exit(0);
