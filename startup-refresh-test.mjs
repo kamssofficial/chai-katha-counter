@@ -11,7 +11,7 @@
 //   startup_refresh_happens_when_idle             idle + higher feed  -> the counter reports the feed version
 //   refresh_waits_for_an_open_bill                bill open           -> no refresh; bill closed -> refresh
 //   zero_threshold_still_refuses_with_bill_open   CK_IDLE_SEC=0, bill open -> still no refresh, then refresh after close
-//   equal_version_does_not_refresh                feed version equal  -> the idle cell must come out false
+//   equal_version_does_not_refresh                feed version equal  -> the feed is asked, the refresh is refused on the version
 //
 // The shell's own watcher runs on a 60s timer. Each run first gives the timer its chance to
 // fire on its own; if nothing happens the test asks the shell for the reason (the real
@@ -427,6 +427,7 @@ const run = async () => {
     versionAfter: await pageVersion(d.page), servedAfter: await shellVersion().catch(() => ''),
   }, dDrive);
   dRun.cellWouldSay = idleCell(dRun, packaged);
+  dRun.equalRefusedWithEvidence = dRun.hits > 0 && !dRun.refreshLine && dRun.versionAfter === packaged;
   report.runs.push(dRun);
   await d.app.close().catch(() => {});
 
@@ -438,8 +439,11 @@ const run = async () => {
     refresh_waits_for_an_open_bill: !bRun.refreshedWhileOpen && !!bRun.refreshLine && bRun.versionAfter === feedHighVersion,
     // With idle always satisfied the bill alone still holds it, and releasing it refreshes.
     zero_threshold_still_refuses_with_bill_open: !cRun.refreshedWhileOpen && !!cRun.refreshLine && cRun.versionAfter === feedHighVersion,
-    // The idle cell can fail: with an equal version it does.
-    equal_version_does_not_refresh: dRun.cellWouldSay === false,
+    // The feed is not newer: the refresh must have been attempted - the feed asked - and
+    // refused on the version, not skipped because nothing runs. A run where the feed is
+    // never asked fails this cell even though the version also stays put.
+    equal_version_does_not_refresh: dRun.hits > 0 && !dRun.refreshLine &&
+      dRun.versionAfter === packaged && dRun.servedAfter === packaged,
   };
   report.summary = {
     packagedVersion: packaged, feedVersion: feedHighVersion,
