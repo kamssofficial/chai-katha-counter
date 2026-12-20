@@ -70,7 +70,18 @@ const emit = (why) => {
   if (why) report.fatal = String((why && why.stack) || why).split('\n').slice(0, 6).join(' | ');
   report.finishedAt = new Date().toISOString();
   try { fs.writeFileSync('startup-refresh-report.json', JSON.stringify(report, null, 1)); } catch (e) {}
-  const ordered = { pass: report.pass, runs: report.runs, fatal: report.fatal };
+  // Only what a person needs to judge a run, so the annotation is never cut off before the
+  // last cell. The full report, with every feed request and the log tails, is in the file.
+  const slim = report.runs.map((r) => ({
+    name: r.name, packaged: r.packaged, feed: r.feed, thresholdSec: r.thresholdSec,
+    versionBefore: r.versionBefore, versionAfter: r.versionAfter, servedAfter: r.servedAfter,
+    refreshLine: r.refreshLine, timerDone: !!(r.timer && r.timer.done),
+    hook: r.hook || null, hits: r.hits, hitsWhileOpen: r.hitsWhileOpen,
+    refreshedWhileOpen: r.refreshedWhileOpen, equalRefusedWithEvidence: r.equalRefusedWithEvidence,
+    idleSeconds: r.shell && r.shell.idleSeconds, busy: r.shell && r.shell.busy,
+    originLine: r.originLine, failures: (r.failures || []).slice(-3),
+  }));
+  const ordered = { pass: report.pass, summary: report.summary || null, runs: slim, fatal: report.fatal };
   console.log('STARTUPREFRESH ' + JSON.stringify(ordered));
   try { console.log('::error title=STARTUPREFRESH::' + JSON.stringify(ordered).slice(0, 14000).replace(/\n/g, ' ')); } catch (e) {}
   const bad = Object.keys(report.pass).filter((k) => !report.pass[k]);
@@ -344,8 +355,11 @@ const run = async () => {
   const a = await launch('idle', { CK_IDLE_SEC: String(IDLE) });
   const packaged = await waitShell();
   const fetched = await fetchSite(feedHigh);
-  const raised = bump(feedHigh, Number(packaged) + 1);
+  // The equal feed is a copy of the packaged page before the version is raised. Copied after
+  // the bump it would be a second higher feed, and the equal-version cell would be measuring
+  // a refresh instead of a refusal.
   fs.cpSync(feedHigh, feedEqual, { recursive: true });
+  const raised = bump(feedHigh, Number(packaged) + 1);
   feed.dir = feedHigh;
   feed.ready = true;
   await seedShop(a.page);
