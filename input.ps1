@@ -135,6 +135,15 @@ while ($true) {
         Write-Output ('ok ' + $id + ' ' + $h.ToInt64() + ' root=' + $root.ToInt64() + ' fg=' + $fg.ToInt64())
         continue
       }
+      'block' {
+        $exe = [string]$c.exe
+        $name = 'ck-block-out'
+        & netsh advfirewall firewall delete rule name="$name" 2>&1 | Out-Null
+        & netsh advfirewall firewall add rule name="$name" dir=out program="$exe" action=block enable=yes profile=any 2>&1 | Out-Null
+        $o = (& netsh advfirewall firewall show rule name="$name" 2>&1 | Out-String) -replace "`r?`n", ' '
+        Write-Output ('ok ' + $id + ' ' + $o.Substring(0, [Math]::Min(160, $o.Length)))
+        continue
+      }
       'sleep' { Start-Sleep -Milliseconds ([int]$c.ms) }
       'quit'  { Write-Output ('ok ' + $id); exit 0 }
       default { Write-Output ('unknown ' + $id + ' ' + $c.op); continue }
