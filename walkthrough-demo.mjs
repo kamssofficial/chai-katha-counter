@@ -95,17 +95,39 @@ const setOrigin = async () => {
   G = { x: Number(m[1]), y: Number(m[2]) };
   return { origin: G, client: { w: Number(m[3]), h: Number(m[4]) } };
 };
+// The app opens more than one window: a blank one titled after the package sits on top of the
+// counter and swallows every pointer click. So the window that is really being driven is picked
+// by its web contents, put full screen and on top, and every other window of the app is moved out
+// of the way. After that the pointer is checked against the window actually under it.
+const settleWindows = async () => {
+  const url = page.url();
+  const info = await app.evaluate(async ({ BrowserWindow }, want) => {
+    const all = BrowserWindow.getAllWindows();
+    const main = all.find((w) => { try { return w.webContents.getURL() === want; } catch (e) { return false; } }) || all[0];
+    const others = [];
+    for (const w of all) {
+      if (w === main) continue;
+      try { others.push({ title: w.getTitle(), url: w.webContents.getURL(), b: w.getBounds() }); w.hide(); } catch (e) {}
+    }
+    try { main.setBounds({ x: 0, y: 0, width: 1920, height: 1080 }); } catch (e) {}
+    main.setAlwaysOnTop(true, 'screen-saver');
+    main.show(); main.focus(); main.moveTop();
+    return { main: { title: main.getTitle(), url: main.webContents.getURL(), b: main.getBounds(), top: main.isAlwaysOnTop(), vis: main.isVisible() }, others: others, count: all.length };
+  }, url).catch((e) => ({ err: String(e && e.message) }));
+  await hold(1200);
+  return info;
+};
 const bringToFront = async () => {
-  const g = await app.evaluate(({ BrowserWindow }) => {
-    const w = BrowserWindow.getAllWindows()[0];
-    w.setAlwaysOnTop(true, 'screen-saver');
-    w.show(); w.moveTop(); w.focus();
-    return { top: w.isAlwaysOnTop(), foc: w.isFocused(), vis: w.isVisible() };
-  }).catch((e) => ({ err: String(e && e.message) }));
-  if (HWND) { await cmd({ op: 'maximize', hwnd: HWND }); await hold(700); }
-  await hold(400);
-  if (HWND) await cmd({ op: 'focus', hwnd: HWND });
-  return g;
+  await settleWindows();
+  if (HWND) { await cmd({ op: 'maximize', hwnd: HWND }); await hold(800); await cmd({ op: 'focus', hwnd: HWND }); }
+  await hold(300);
+  return await setOrigin();
+};
+// What window is really under this screen point? A click goes to whatever is there.
+const hitTest = async (x, y) => {
+  const r = await cmd({ op: 'hit', x: x, y: y });
+  const m = String(r).match(/^ok\s+\d+\s+(-?\d+)\s+root=(-?\d+)/);
+  return m ? Number(m[2]) : -1;
 };
 const toScreen = (r) => ({ x: Math.round((G.x + r.x) * SCALE), y: Math.round((G.y + r.y) * SCALE) });
 
@@ -174,6 +196,14 @@ const tap = async (re, label, waitAfter, sel, idx) => {
   const p = toScreen(r);
   await moveTo(p.x, p.y, 650);
   await hold(180);
+  let under = await hitTest(p.x, p.y);
+  if (under !== HWND) {
+    // Something is covering the counter. Put it back in front once, then look again.
+    await bringToFront();
+    await moveTo(p.x, p.y, 400);
+    under = await hitTest(p.x, p.y);
+    if (under !== HWND) throw new Error('the pointer is over window ' + under + ', not the counter (' + HWND + ') at ' + p.x + ',' + p.y);
+  }
   await clickAt(p.x, p.y, 120);
   await hold(waitAfter || 900);
   return r.text;
@@ -186,61 +216,37 @@ const resetHome = async () => {
   await hold(900);
 };
 const calibrate = async () => {
-  const dpr = await page.evaluate(() => window.devicePixelRatio || 1).catch(() => 1);
-  const probe = { dpr: dpr };
-  probe.winsBefore = (await findWindow()).windows;
-  probe.electron = await app.evaluate(({ BrowserWindow }) => {
-    const w = BrowserWindow.getAllWindows()[0];
-    return { c: w.getContentBounds(), b: w.getBounds(), n: BrowserWindow.getAllWindows().length };
-  }).catch((e) => ({ err: String(e && e.message) }));
-  probe.front = await bringToFront();
-  const after = await findWindow();
-  probe.winsAfter = after.windows;
-  probe.picked = after.picked;
+  const probe = { dpr: await page.evaluate(() => window.devicePixelRatio || 1).catch(() => 1) };
+  probe.wins = (await findWindow()).windows;
+  probe.settle = await settleWindows();
+  await findWindow();
   probe.client = await setOrigin();
-  probe.wrect = HWND ? await cmd({ op: 'wrect', hwnd: HWND }) : 'no hwnd';
   probe.pageBox = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight })).catch(() => null);
+  probe.wrect = HWND ? await cmd({ op: 'wrect', hwnd: HWND }) : 'no hwnd';
 
-  // Does the app respond to a click inside the page at all? Playwright clicks the DOM; the OS
-  // pointer does not. If this opens the table and the pointer does not, the pointer is the problem.
+  // Control: does the page itself still respond to a click on the first table? If this fails the
+  // page is mid-layout and nothing should be recorded yet.
   probe.domClick = await (async () => {
     try {
-      await page.click('.grid.tables button');
+      await page.click('.grid.tables button', { timeout: 8000 });
       await hold(1500);
       const st = await state();
       await resetHome();
       return st;
-    } catch (e) { return 'control click failed ' + String((e && e.message) || e); }
+    } catch (e) { return 'control click failed ' + String((e && e.message) || e).slice(0, 200); }
   })();
 
-  const win32Origin = { x: G.x, y: G.y };
-  const elecOrigin = probe.electron && probe.electron.c ? { x: probe.electron.c.x, y: probe.electron.c.y } : null;
-  const cands = [{ name: 'win32-client', origin: win32Origin, scale: 1 }];
-  if (elecOrigin && (elecOrigin.x !== win32Origin.x || elecOrigin.y !== win32Origin.y)) cands.push({ name: 'electron-content', origin: elecOrigin, scale: 1 });
-  for (const sc of [dpr, 1.25, 1.5]) {
-    if (sc !== 1) cands.push({ name: 'win32-client@' + sc, origin: win32Origin, scale: sc });
-  }
-  const tried = [];
-  for (const c of cands) {
-    G = { x: c.origin.x, y: c.origin.y };
-    SCALE = c.scale;
-    const r = await rectOf(/^D1$/i, '.grid.tables button, button');
-    if (!r) { tried.push(c.name + ': no D1 on screen'); continue; }
-    const p = toScreen(r);
-    await moveTo(p.x, p.y, 400);
-    const at = await cmd({ op: 'pos' });
-    await hold(120);
-    await clickAt(p.x, p.y, 100);
-    await hold(1600);
-    const st = await state();
-    tried.push(c.name + ': target ' + p.x + ',' + p.y + ' cursor ' + at + ' -> ' + JSON.stringify(st));
-    if (st && st.view === 'order') {
-      out.chosen = c.name;
-      await resetHome();
-      return { scale: SCALE, origin: G, name: c.name, probe: probe, tried: tried };
-    }
-    await resetHome();
-  }
+  const r = await rectOf(/^D1$/i, '.grid.tables button, button');
+  if (!r) return { scale: null, probe: probe, tried: ['no D1 on screen'] };
+  const p = toScreen(r);
+  probe.target = p;
+  probe.hitBefore = await hitTest(p.x, p.y);
+  await moveTo(p.x, p.y, 400);
+  await clickAt(p.x, p.y, 100);
+  await hold(1700);
+  const st = await state();
+  const tried = ['target ' + p.x + ',' + p.y + ' under window ' + probe.hitBefore + ' hwnd ' + HWND + ' -> ' + JSON.stringify(st)];
+  if (st && st.view === 'order') { await resetHome(); return { scale: 1, origin: G, name: 'win32-client', probe: probe, tried: tried }; }
   return { scale: null, probe: probe, tried: tried };
 };
 
@@ -278,9 +284,10 @@ try {
   page = await app.firstWindow({ timeout: 150000 });
   await page.waitForLoadState('domcontentloaded').catch(() => {});
   await sleep(14000);
-  await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.maximize(); w.focus(); });
-  await sleep(2000);
   out.window = await findWindow();
+  out.settle = await settleWindows();
+  await sleep(2000);
+  out.window2 = await findWindow();
   out.origin = await setOrigin();
 
   out.fixtureSource = DEMO.source || '';

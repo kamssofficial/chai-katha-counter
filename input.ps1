@@ -23,6 +23,8 @@ public class CKInput {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
   public delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
   public const uint LEFTDOWN = 0x0002, LEFTUP = 0x0004, WHEEL = 0x0800;
 }
 "@
@@ -122,6 +124,15 @@ while ($true) {
         [void][CKInput]::SetForegroundWindow($h)
         Start-Sleep -Milliseconds 400
         Write-Output ('ok ' + $id)
+        continue
+      }
+      'hit' {
+        $p = New-Object CKInput+POINT
+        $p.X = [int]$c.x; $p.Y = [int]$c.y
+        $h = [CKInput]::WindowFromPoint($p)
+        $root = [CKInput]::GetAncestor($h, 2)
+        $fg = [CKInput]::GetForegroundWindow()
+        Write-Output ('ok ' + $id + ' ' + $h.ToInt64() + ' root=' + $root.ToInt64() + ' fg=' + $fg.ToInt64())
         continue
       }
       'sleep' { Start-Sleep -Milliseconds ([int]$c.ms) }
