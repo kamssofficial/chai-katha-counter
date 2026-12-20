@@ -148,12 +148,21 @@ jobs:
           npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
           node offline-verify.mjs
           if (Test-Path offline-report.json) { Get-Content offline-report.json -Raw | Write-Host }
+      - name: Printed must mean paper
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\print-profile
+          CK_PRINT_DRIVER: Generic / Text Only
+        run: |
+          node offline-print-states.mjs
+          if (Test-Path print-states.json) { Get-Content print-states.json -Raw | Write-Host }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: offline-evidence
           path: |
             offline-report.json
+            print-states.json
             printdoc.html
             shots/**
       - name: Gate on the evidence
@@ -167,6 +176,14 @@ jobs:
           foreach ($k in $r.pass.PSObject.Properties.Name) { if (-not $r.pass.$k) { $bad += $k } }
           Write-Host ('verdict ' + $r.verdict + ' failed: ' + ($bad -join ', '))
           if ($bad.Count -gt 0) { throw ('the offline counter did not pass: ' + ($bad -join ', ')) }
+          if (-not (Test-Path print-states.json)) { throw 'the print test wrote no report' }
+          $q = Get-Content print-states.json -Raw | ConvertFrom-Json
+          if ($q.fatal) { throw ('the print test did not finish: ' + $q.fatal) }
+          if (-not $q.pass) { throw 'the print test wrote no verdict' }
+          $qbad = @()
+          foreach ($k in $q.pass.PSObject.Properties.Name) { if (-not $q.pass.$k) { $qbad += $k } }
+          Write-Host ('print verdict ' + $q.verdict + ' failed: ' + ($qbad -join ', '))
+          if ($qbad.Count -gt 0) { throw ('printed does not mean paper yet: ' + ($qbad -join ', ')) }
       - name: Publish the installer and the evidence
         if: always()
         shell: pwsh
@@ -176,6 +193,6 @@ jobs:
           gh release view offline-latest *> $null
           if ($LASTEXITCODE -ne 0) { gh release create offline-latest --title 'Chai Katha Counter Offline (separate install)' --notes 'Separate offline install. Tested with the network cut.' --prerelease }
           foreach ($f in @(Get-ChildItem dist -Filter *.exe -ErrorAction SilentlyContinue)) { gh release upload offline-latest $f.FullName --clobber }
-          foreach ($f in @('offline-report.json','printdoc.html')) { if (Test-Path $f) { gh release upload offline-latest $f --clobber } }
+          foreach ($f in @('offline-report.json','print-states.json','printdoc.html')) { if (Test-Path $f) { gh release upload offline-latest $f --clobber } }
           foreach ($f in @(Get-ChildItem shots -File -ErrorAction SilentlyContinue)) { gh release upload offline-latest $f.FullName --clobber }
           Write-Host 'published'
