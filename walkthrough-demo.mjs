@@ -228,10 +228,41 @@ const tryClick = async (ms) => {
 // The board is only usable at a size where its cards are really on top: at 1920 wide the cards sit
 // under the page's own container and nothing can click them, in the page or on the screen. So the
 // take finds a size that works and records at that size.
+// Why can nothing click the board? This names the element the page puts under the card's middle,
+// the pointer-events of the card and of the page root, and any full-window overlay.
+const whyBlocked = async () => page.evaluate(() => {
+  const desc = (n) => n ? (n.tagName.toLowerCase() + '#' + (n.id || '') + '.' + String(n.className || '').slice(0, 60)) : 'none';
+  const app = document.getElementById('app');
+  const card = document.querySelector('.grid.tables button');
+  const r = card ? card.getBoundingClientRect() : null;
+  const cx = r ? Math.round(r.x + r.width / 2) : 0;
+  const cy = r ? Math.round(r.y + r.height / 2) : 0;
+  const at = card ? document.elementFromPoint(cx, cy) : null;
+  const overlays = [...document.querySelectorAll('body *')].filter((n) => {
+    const b = n.getBoundingClientRect();
+    return b.width >= window.innerWidth - 2 && b.height >= window.innerHeight - 2 && n !== app && b.height > 0;
+  }).slice(0, 8).map(desc);
+  let flags = null;
+  try { flags = { syncing: !!(S && S.syncing), busy: !!(S && S.busy), offline: !!(S && S.offline), view: S && S.view }; } catch (e) {}
+  return {
+    viewport: window.innerWidth + 'x' + window.innerHeight,
+    appClass: app ? String(app.className) : 'no #app',
+    appPE: app ? getComputedStyle(app).pointerEvents : '',
+    bodyClass: String(document.body.className || ''),
+    cardPE: card ? getComputedStyle(card).pointerEvents : '',
+    cardRect: r ? [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)] : null,
+    centre: [cx, cy],
+    under: desc(at),
+    overlays: overlays,
+    flags: flags,
+  };
+}).catch((e) => 'why failed ' + String(e && e.message));
+
 const ensureClickable = async () => {
   const area = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().workAreaSize).catch(() => ({ width: 1280, height: 800 }));
   const sizes = [{ w: area.width, h: area.height }, { w: 1280, h: 800 }, { w: 1100, h: 760 }].filter((v, i, a) => a.findIndex((x) => x.w === v.w && x.h === v.h) === i);
   const tried = [];
+  const why = await whyBlocked();
   for (const sz of sizes) {
     await app.evaluate(({ BrowserWindow }, s2) => {
       const all = BrowserWindow.getAllWindows();
@@ -259,10 +290,10 @@ const ensureClickable = async () => {
     if (r.ok) {
       await findWindow();
       const o = await setOrigin();
-      return { size: sz, tried: tried, origin: o };
+      return { size: sz, tried: tried, origin: o, why: why };
     }
   }
-  return { size: null, tried: tried };
+  return { size: null, tried: tried, why: why };
 };
 
 const calibrate = async () => {
