@@ -191,6 +191,9 @@ try {
   out.docBridge = await page.evaluate(() => typeof window.ckPrintDoc === 'function');
   // If the page still has the function, say where it came from in the report instead of leaving
   // the next reader to guess: the first 120 characters name the file that defined it.
+  // Which process owns this page: the userAgent carries the app name and version, so the report
+  // can say whether a cell measured the build under test or an older install.
+  out.pageUserAgent = await page.evaluate(() => String(navigator.userAgent || '')).catch(() => '');
   out.docBridgeSrc = await page.evaluate(() => {
     try { return typeof window.ckPrintDoc === 'function' ? String(window.ckPrintDoc).slice(0, 120) : ''; } catch (e) { return 'unreadable'; }
   });
@@ -354,6 +357,7 @@ try {
     helperOffMode: helperOff.mode, helperOffPaper: helperOff.port && helperOff.port.size, helperOffPdf: helperOff.port && helperOff.port.pdf,
     pageOrigin: out.origin,
     docBridgeSrc: out.docBridgeSrc || '',
+    pageUserAgent: out.pageUserAgent || '',
     servedPageVersion: (function () { try { const hit = (out.diag || []).filter(function (l) { return String(l).indexOf('active packaged page version=') >= 0; }).pop(); return hit ? String(hit).split('active packaged page version=')[1].slice(0, 60) : ''; } catch (e) { return ''; } })(),
     paperWidthDots: out.paperWidth,
     billSlipDate: billDate ? new Date(billDate).toISOString() : 'unreadable',
