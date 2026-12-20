@@ -143,6 +143,7 @@ jobs:
             preflight.png
             profile-*
             build-tree.txt
+            print-slip.txt
 
       - name: Publish the recording to a temporary release
         if: always()
@@ -153,6 +154,7 @@ jobs:
           gh release view video-tmp *> $null
           if ($LASTEXITCODE -ne 0) { gh release create video-tmp --title 'Recording (temporary)' --notes 'temporary handover' --prerelease }
           if (Test-Path build-tree.txt) { gh release upload video-tmp build-tree.txt --clobber }
+          if (Test-Path print-slip.txt) { gh release upload video-tmp print-slip.txt --clobber }
           if (Test-Path walkthrough.mp4) { gh release upload video-tmp walkthrough.mp4 --clobber }
           if (Test-Path preflight.png) { gh release upload video-tmp preflight.png --clobber }
           if (Test-Path walkthrough.json) { gh release upload video-tmp walkthrough.json --clobber }
