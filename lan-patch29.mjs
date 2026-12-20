@@ -96,7 +96,12 @@ if (!pre.includes('window.ckPosState')) {
 // ---- 3. bridge reports bill/print/sync and retains the packaged document bridge ----
 must(bridge.includes('window.ckPrintDoc = function(html){'), 'the packaged document-print function is missing');
 must(bridge.includes("fetch(shellBase + '/ck/printdoc'"), 'the document bridge does not post to the shell base');
-must(bridge.includes("if (/^http:\\/\\/127\\\\.0\\\\.0\\\\.1(?::\\\\d+)?$/.test(shellBase))"), 'the document bridge is not restricted to the packaged loopback origin');
+// The bridge must offer the document post only to the packaged loopback origin. Either shape
+// counts: a regex over the base string, or URL parsing of it. Both refuse a live origin, so
+// the check is the restriction, not the spelling.
+const regexGuard = bridge.includes("if (/^http:\\/\\/127\\.0\\.0\\.1(?::\\\\d+)?$/.test(shellBase))");
+const urlGuard = bridge.includes('new URL(shellBase)') && bridge.includes("shellUrl.hostname === '127.0.0.1'") && bridge.includes("shellUrl.protocol === 'http:'");
+must(regexGuard || urlGuard, 'the document bridge is not restricted to the packaged loopback origin');
 
 
 const pollOld = "fetch((window.__ckShellBase || '') + '/ck/pos-state', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ busy: !!why, why: why }) }).catch(function(){});";
