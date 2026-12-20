@@ -1,0 +1,38 @@
+name: Hand over a recorded video
+# Verification plumbing only: copies the walkthrough artifact from a run to a temporary release so
+# it can be fetched, and says the URL. The release is deleted straight after the fetch.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run id that holds the artifact'
+        required: true
+      artifact:
+        description: 'Artifact name'
+        required: false
+        default: 'walkthrough'
+permissions:
+  contents: write
+  actions: read
+jobs:
+  hand:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact || 'walkthrough' }}
+          path: handover
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Put it on a temporary release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -la handover
+          gh release delete video-tmp --yes --cleanup-tag 2>/dev/null || true
+          gh release create video-tmp --title "temporary video transfer" --notes "deleted right after the fetch"
+          for f in handover/*; do
+            [ -f "$f" ] && gh release upload video-tmp "$f" --clobber
+          done
+          gh release view video-tmp --json assets --jq '.assets[] | "\(.name) \(.size) \(.url)"'
