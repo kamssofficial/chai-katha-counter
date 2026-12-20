@@ -60,6 +60,16 @@ jobs:
               if (-not $exe) { $exe = Get-ChildItem -Recurse $d -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'unins|setup|install' } | Select-Object -First 1 }
             }
           }
+          # the installer keeps the app itself in app-64.7z
+          if (-not $exe) {
+            foreach ($a in (Get-ChildItem -Recurse extracted -Filter '*.7z' -ErrorAction SilentlyContinue)) {
+              $d2 = Join-Path $env:GITHUB_WORKSPACE 'app'
+              Write-Host ('7z ' + $a.FullName + ' -> ' + $d2)
+              try { & 7z x $a.FullName ('-o' + $d2) -y | Select-Object -Last 3 | Out-String | Write-Host } catch { Write-Host ('7z failed: ' + $_.Exception.Message) }
+            }
+            $exe = Get-ChildItem -Recurse app -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $exe) { $exe = Get-ChildItem -Recurse app -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'unins|setup|install' } | Select-Object -First 1 }
+          }
           Get-ChildItem -Recurse build,unz-*,extracted -ErrorAction SilentlyContinue | Select-Object FullName,Length | Format-Table -AutoSize | Out-String | Add-Content -Path build-tree.txt
           if (-not $exe) { Write-Host '::error title=VIDEO::no app exe in the artifact'; exit 1 }
           "CK_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
