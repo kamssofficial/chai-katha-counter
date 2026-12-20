@@ -48,10 +48,10 @@ input.stdout?.on('data', (d) => {
   let i;
   while ((i = buf.indexOf('\n')) >= 0) {
     const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-    const m = line.match(/^(ok|err|unknown)\s+(\d+)/);
+    const m = line.match(/^(ok|err|unknown)\s+(\d+)(.*)$/);
     if (!m) { out.helperNoise = (out.helperNoise || '') + line.slice(0, 120) + ' | '; continue; }
     const w = waiters[m[2]];
-    if (w) w(m[1] === 'ok' ? 'ok' : line);
+    if (w) w(m[1] === 'ok' ? ('ok' + (m[3] || '')) : line);
   }
 });
 input.stderr?.on('data', (d) => { out.helperErr = (out.helperErr || '') + String(d).slice(0, 300); });
@@ -73,10 +73,27 @@ const hold = (ms) => sleep(ms);
 
 // ---- geometry: the page's own coordinates plus the window's client origin, times the scale
 // that calibration proves works.
-let app = null, page = null, G = { x: 0, y: 0 }, SCALE = 1;
+let app = null, page = null, G = { x: 0, y: 0 }, SCALE = 1, HWND = 0;
 const geom = async () => {
-  const g = await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; return { c: w.getContentBounds() }; });
+  const g = await app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0];
+    let hwnd = 0;
+    try { const b = w.getNativeWindowHandle(); hwnd = b.length >= 8 ? Number(b.readBigUInt64LE(0)) : b.readUInt32LE(0); } catch (e) {}
+    return { c: w.getContentBounds(), b: w.getBounds(), hwnd: hwnd, vis: w.isVisible(), foc: w.isFocused(), top: w.isAlwaysOnTop(), min: w.isMinimized() };
+  });
   G = { x: g.c.x, y: g.c.y };
+  HWND = g.hwnd || 0;
+  return g;
+};
+const bringToFront = async () => {
+  const g = await app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0];
+    w.setAlwaysOnTop(true, 'screen-saver');
+    w.show(); w.moveTop(); w.focus();
+    return { top: w.isAlwaysOnTop(), foc: w.isFocused(), vis: w.isVisible() };
+  }).catch((e) => ({ err: String(e && e.message) }));
+  await hold(600);
+  if (HWND) await cmd({ op: 'focus', hwnd: HWND });
   return g;
 };
 const toScreen = (r) => ({ x: Math.round((G.x + r.x) * SCALE), y: Math.round((G.y + r.y) * SCALE) });
@@ -158,6 +175,20 @@ const resetHome = async () => {
 };
 const calibrate = async () => {
   const dpr = await page.evaluate(() => window.devicePixelRatio || 1).catch(() => 1);
+  const probe = { dpr: dpr, geom: await geom(), front: await bringToFront(), hwnd: HWND };
+  probe.wrect = HWND ? await cmd({ op: 'wrect', hwnd: HWND }) : 'no hwnd';
+  // Does the app itself respond to a click on D1? This separates "the app ignores clicks" from
+  // "the pointer is not reaching the app". Playwright clicks inside the page; the OS click does not.
+  const domClick = await (async () => {
+    try {
+      await page.click('.grid.tables button');
+      await hold(1500);
+      const st = await state();
+      await resetHome();
+      return st;
+    } catch (e) { return 'control click failed ' + String((e && e.message) || e); }
+  })();
+  probe.domClick = domClick;
   const cands = [];
   for (const s of [1, dpr, 1.25, 1.5, 1 / dpr, 2, 1 / 1.25, 0.8]) {
     const v = Math.round(s * 10000) / 10000;
@@ -170,15 +201,25 @@ const calibrate = async () => {
     if (!r) { tried.push(s + ': no D1'); continue; }
     const p = toScreen(r);
     await moveTo(p.x, p.y, 400);
+    const at = await cmd({ op: 'pos' });
     await hold(120);
     await clickAt(p.x, p.y, 100);
     await hold(1600);
     const st = await state();
-    tried.push(s + ': ' + JSON.stringify(st));
-    if (st && st.view === 'order') { await resetHome(); return { scale: s, dpr: dpr, tried: tried }; }
+    tried.push(s + ': target ' + p.x + ',' + p.y + ' cursor ' + at + ' -> ' + JSON.stringify(st));
+    if (st && st.view === 'order') { await resetHome(); return { scale: s, probe: probe, tried: tried }; }
     await resetHome();
   }
-  return { scale: null, dpr: dpr, tried: tried };
+  return { scale: null, probe: probe, tried: tried };
+};
+
+// One frame of the real desktop, so a failed run can be looked at instead of guessed about.
+const snap = async (name) => {
+  await new Promise((r) => {
+    const p = spawn('ffmpeg', ['-y', '-f', 'gdigrab', '-framerate', '1', '-i', 'desktop', '-frames:v', '1', name], { stdio: ['ignore', 'ignore', 'ignore'] });
+    p.on('exit', r); setTimeout(r, 20000);
+  });
+  try { return fs.statSync(name).size; } catch (e) { return 0; }
 };
 
 let rec = null;
@@ -247,9 +288,12 @@ try {
 
   out.calibration = await calibrate();
   if (!out.calibration.scale) {
+    out.preflightPng = await snap('preflight.png');
     emit(new Error('no page-to-screen scale opened a table, so nothing was recorded: ' + JSON.stringify(out.calibration)));
     process.exit(0);
   }
+  await bringToFront();
+  out.preflightPng = await snap('preflight.png');
   await hold(800);
 
   await startRec();

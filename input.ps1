@@ -10,6 +10,12 @@ public class CKInput {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, IntPtr e);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   public struct POINT { public int X; public int Y; }
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   public const uint LEFTDOWN = 0x0002, LEFTUP = 0x0004, WHEEL = 0x0800;
 }
 "@
@@ -45,6 +51,30 @@ while ($true) {
       }
       'type'  { [System.Windows.Forms.SendKeys]::SendWait($c.text) }
       'key'   { [System.Windows.Forms.SendKeys]::SendWait($c.keys) }
+      'pos' {
+        $p = New-Object CKInput+POINT
+        [void][CKInput]::GetCursorPos([ref]$p)
+        Write-Output ('ok ' + $id + ' ' + $p.X + ' ' + $p.Y)
+        continue
+      }
+      'focus' {
+        $h = [IntPtr][long]$c.hwnd
+        [void][CKInput]::ShowWindow($h, 9)
+        [void][CKInput]::BringWindowToTop($h)
+        [void][CKInput]::SetForegroundWindow($h)
+        Start-Sleep -Milliseconds 250
+        $fg = [CKInput]::GetForegroundWindow()
+        Write-Output ('ok ' + $id + ' fg=' + $fg.ToInt64())
+        continue
+      }
+      'wrect' {
+        $h = [IntPtr][long]$c.hwnd
+        $r = New-Object CKInput+RECT
+        [void][CKInput]::GetWindowRect($h, [ref]$r)
+        $fg = [CKInput]::GetForegroundWindow()
+        Write-Output ('ok ' + $id + ' ' + $r.Left + ' ' + $r.Top + ' ' + $r.Right + ' ' + $r.Bottom + ' fg=' + $fg.ToInt64())
+        continue
+      }
       'sleep' { Start-Sleep -Milliseconds ([int]$c.ms) }
       'quit'  { Write-Output ('ok ' + $id); exit 0 }
       default { Write-Output ('unknown ' + $id + ' ' + $c.op); continue }
