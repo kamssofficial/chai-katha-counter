@@ -107,14 +107,29 @@ try {
   // the repository's own listing shows zero non-prerelease releases at that moment, so the moment a
   // normal release exists again the same cell demands a version again, with nothing to remember to
   // change. The branch taken and the count are recorded either way.
+  // The listing is read up to three times, ten seconds apart, because the runner's shared address
+  // runs into GitHub's unauthenticated limit. A limit that does not clear is recorded with the
+  // rate-limit headers, so a red says the listing could not be read and never pretends the feed is
+  // empty. The pass conditions below are the same either way.
   const feedListing = await (async () => {
-    try {
-      const r = await fetch('https://api.github.com/repos/kamssofficial/chai-katha-counter/releases?per_page=100', { headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'ck-panel-test' } });
-      if (!r.ok) return { ok: false, why: 'HTTP ' + r.status };
-      const all = await r.json();
-      const normal = all.filter((x) => x && x.draft === false && x.prerelease === false);
-      return { ok: true, total: all.length, normal: normal.length, tags: normal.map((x) => x.tag_name) };
-    } catch (e) { return { ok: false, why: String((e && e.message) || e) }; }
+    const tries = [];
+    for (let i = 0; i < 3; i++) {
+      try {
+        const r = await fetch('https://api.github.com/repos/kamssofficial/chai-katha-counter/releases?per_page=100', { headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'ck-panel-test' } });
+        if (!r.ok) {
+          tries.push({ attempt: i + 1, why: 'HTTP ' + r.status, remaining: r.headers.get('x-ratelimit-remaining'), reset: r.headers.get('x-ratelimit-reset') });
+          if (i < 2) await new Promise((res) => setTimeout(res, 10000));
+          continue;
+        }
+        const all = await r.json();
+        const normal = all.filter((x) => x && x.draft === false && x.prerelease === false);
+        return { ok: true, total: all.length, normal: normal.length, tags: normal.map((x) => x.tag_name), attempts: i + 1, tries: tries };
+      } catch (e) {
+        tries.push({ attempt: i + 1, why: String((e && e.message) || e) });
+        if (i < 2) await new Promise((res) => setTimeout(res, 10000));
+      }
+    }
+    return { ok: false, why: tries.length ? tries[tries.length - 1].why : 'no attempt', attempts: tries.length, tries: tries };
   })();
   const saysNoVersions = !!(out.check && /no published versions/i.test(String(out.check.reason || out.check.error || '')));
   const feedEmpty = !!(feedListing.ok && feedListing.normal === 0);
