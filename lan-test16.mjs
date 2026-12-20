@@ -198,7 +198,7 @@ try {
   // source is named instead of inferred.
   out.preloadProbe = await one.app.evaluate(async ({ app }) => {
     try {
-      const fs2 = require('fs'), path2 = require('path');
+      const fs2 = await import('node:fs'), path2 = await import('node:path');
       const p2 = path2.join(app.getAppPath(), 'preload.js');
       const src2 = fs2.readFileSync(p2, 'utf8');
       return { path: p2, bytes: src2.length, hasCkPrintDoc: src2.indexOf('ckPrintDoc') >= 0, hasPrintDocInvoke: src2.indexOf('ck:print-doc') >= 0 };
