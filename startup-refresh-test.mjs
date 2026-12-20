@@ -690,10 +690,15 @@ const run = async () => {
   report.pass = {
     // The prune, the cold start it survives, a half-written stage that must not be served, and a
     // directory the shell cannot delete: each is a gate, and each can come out false.
-    prune_keeps_the_newest_three: typeof afterPrune !== 'undefined' && afterPrune.length === 3 && afterPrune.indexOf(Number(a2Feed)) === 0 && afterPrune.indexOf(Number(vA)) === 1,
-    cold_start_serves_the_refreshed_page: typeof coldVersion !== 'undefined' && coldVersion === a2Feed && /source=userData/.test(String(coldDiag)),
-    partial_stage_is_not_served: typeof stagedVersion !== 'undefined' && stagedVersion === a2Feed,
-    locked_directory_does_not_stop_activation: typeof a3Version !== 'undefined' && a3Version === String(Number(a2Feed) + 1) && !!(pruneRun.locked && pruneRun.locked.stillThere === true),
+    // Read from the recorded run object, not from the block's own consts: those live inside the
+    // try, so a check written against them comes out false even when the work was done.
+    prune_keeps_the_newest_three: (function () {
+      const d = (pruneRun.dirsAfter || []).map(Number);
+      return d.length === 3 && d[0] === Number(pruneRun.feed) && d[1] === Number(pruneRun.feed) - 1;
+    })(),
+    cold_start_serves_the_refreshed_page: !!(pruneRun.coldStart && pruneRun.coldStart.served === pruneRun.feed && /source=userData/.test(String(pruneRun.coldStart.diag || ''))),
+    partial_stage_is_not_served: !!(pruneRun.partialStage && pruneRun.partialStage.served === pruneRun.feed),
+    locked_directory_does_not_stop_activation: !!(pruneRun.locked && pruneRun.locked.served === String(Number(pruneRun.feed) + 1) && pruneRun.locked.stillThere === true),
     // The counter reports the feed's version after an idle refresh, and the shell serves it.
     startup_refresh_happens_when_idle: idleCell(aRun, feedHighVersion),
     // A bill open stops the refresh - on the timer and when the watcher is called by hand -
