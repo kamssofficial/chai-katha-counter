@@ -252,10 +252,13 @@ const launchKeep = async (name, env) => {
     env: Object.assign({}, process.env, { CK_LIVE_BASE: `http://127.0.0.1:${FEED_PORT}/` }, env || {}),
     timeout: 120000,
   });
-  const page = await app.firstWindow({ timeout: 120000 });
+  // A relaunch that cannot produce a window is a fault to see, not to wait out: 45 seconds is
+  // plenty for this app on a warm profile, and a longer wait only hides which launch stalled.
+  const page = await app.firstWindow({ timeout: 45000 });
   page.setDefaultTimeout(20000);
   await page.waitForLoadState('domcontentloaded');
   await page.waitForTimeout(9000);
+  console.log('LAUNCHED ' + name + ' profile=' + profile);
   return { app, page, profile };
 };
 
@@ -439,6 +442,11 @@ const run = async () => {
   await a.app.close().catch(() => {});
 
   // ---- run A2: the prune, the cold start it has to survive, and the copies that must not be taken.
+  // Wrapped: a cell that throws is a red cell with its reason recorded, not a job that dies with no
+  // numbers. Each step logs as it starts, so a stall names itself in the log.
+  const pruneRun = { name: 'prune-and-cold-start' };
+  report.runs.push(pruneRun);
+  try {
   const svRoot = path.join(a.profile, 'site-versions');
   const vA = feedHighVersion;
   const seeded = [];
@@ -456,13 +464,13 @@ const run = async () => {
   const a2Drive = await drive(a2.app, a2.profile, a2Feed, { waitMs: TICK_WAIT });
   await a2.page.waitForTimeout(5000);
   const afterPrune = siteVersions(a.profile).filter((n) => /^\d+$/.test(n)).map(Number).sort((x, y) => y - x);
-  const pruneRun = {
-    name: 'prune-and-cold-start', seeded: seeded, seededBefore: seededBefore, feed: a2Feed,
+  Object.assign(pruneRun, {
+    seeded: seeded, seededBefore: seededBefore, feed: a2Feed,
     activated: a2Drive.refreshLine || '', served: await pageVersion(a2.page),
     dirsAfter: afterPrune.map(String),
     pruneLog: diag(a.profile).filter((l) => /pruned old page version=/.test(l)),
-  };
-  report.runs.push(pruneRun);
+  });
+  console.log('PRUNE dirs=' + JSON.stringify(afterPrune));
   await a2.app.close().catch(() => {});
 
   // Cold start with the feed unreachable: the next launch must serve the refreshed page off disk.
@@ -537,10 +545,16 @@ const run = async () => {
     await bootApp.app.close().catch(() => {});
   }
 
-  report.pass.prune_keeps_the_newest_three = afterPrune.length === 3 && afterPrune.indexOf(Number(a2Feed)) === 0 && afterPrune.indexOf(Number(vA)) === 1;
-  report.pass.cold_start_serves_the_refreshed_page = coldVersion === a2Feed && /source=userData/.test(coldDiag);
-  report.pass.partial_stage_is_not_served = stagedVersion === a2Feed;
-  report.pass.locked_directory_does_not_stop_activation = a3Version === a3Feed && pruneRun.locked.stillThere === true;
+  } catch (e) {
+    pruneRun.error = String((e && e.stack) || e).split('\n').slice(0, 4).join(' | ');
+    console.log('PRUNE-ERROR ' + pruneRun.error);
+  }
+
+  const declared = typeof afterPrune !== 'undefined';
+  report.pass.prune_keeps_the_newest_three = declared && afterPrune.length === 3 && afterPrune.indexOf(Number(a2Feed)) === 0 && afterPrune.indexOf(Number(vA)) === 1;
+  report.pass.cold_start_serves_the_refreshed_page = typeof coldVersion !== 'undefined' && coldVersion === a2Feed && /source=userData/.test(String(coldDiag));
+  report.pass.partial_stage_is_not_served = typeof stagedVersion !== 'undefined' && stagedVersion === a2Feed;
+  report.pass.locked_directory_does_not_stop_activation = typeof a3Version !== 'undefined' && a3Version === String(Number(a2Feed) + 1) && !!(pruneRun.locked && pruneRun.locked.stillThere === true);
 
   // ---- run B: a bill open holds the refresh, closing it releases it.
   const b = await launch('bill', { CK_IDLE_SEC: String(IDLE) });
