@@ -147,6 +147,9 @@ try {
   await geom();
 
   out.fixtureSource = DEMO.source || '';
+  // The page keeps trying to sync while the network is blocked, and a failed sync can replace
+  // S with an empty state. Wait for it to settle, then seed and hold the fixture.
+  await sleep(12000);
   out.seeded = await page.evaluate((demo) => {
     try {
       S.settings = Object.assign({}, S.settings || {}, demo.settings, { shopAddress: '', pin: '', kotSplit: false });
@@ -159,7 +162,20 @@ try {
       return { shop: S.settings.shopName, items: S.menu.length, orders: (S.orders || []).length, online: !!(navigator && navigator.onLine) };
     } catch (e) { return String((e && e.message) || e); }
   }, DEMO).catch((e) => 'seed failed ' + String(e && e.message));
-  await sleep(1200);
+  // Hold the fixture: if a failed sync empties the board mid-take, put it back before the next
+  // frame. This never changes what the app does; it only keeps the seeded shop on screen.
+  await page.evaluate((demo) => {
+    try {
+      if (window.__ckFixtureGuard) clearInterval(window.__ckFixtureGuard);
+      window.__ckFixtureGuard = setInterval(() => {
+        try {
+          if (!S.menu || !S.menu.length) { S.menu = demo.menu.slice(); if (typeof render === 'function') render(); }
+          if (!S.settings || !S.settings.shopName) { S.settings = Object.assign({}, S.settings || {}, demo.settings); if (typeof render === 'function') render(); }
+        } catch (e) {}
+      }, 700);
+    } catch (e) {}
+  }, DEMO).catch(() => {});
+  await sleep(2500);
 
   // Two things must be true before a single frame is recorded: the board drew, and the helper
   // answers. Either failing is a stop, not a broken take.
