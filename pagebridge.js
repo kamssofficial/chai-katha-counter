@@ -17,7 +17,8 @@ module.exports = `(function(){
     var shellUrl = null;
     try { shellUrl = new URL(shellBase); } catch (e) {}
     if (shellUrl && shellUrl.protocol === 'http:' && shellUrl.hostname === '127.0.0.1' &&
-        !shellUrl.username && !shellUrl.password && shellUrl.pathname === '/' && !shellUrl.search && !shellUrl.hash) {
+        !shellUrl.username && !shellUrl.password && shellUrl.pathname === '/' && !shellUrl.search && !shellUrl.hash &&
+        window.location && window.location.origin === shellUrl.origin) {
       window.ckPrintDoc = function(html){
         try{
           return fetch(shellBase + '/ck/printdoc', { method:'POST', headers:{'content-type':'text/html; charset=utf-8'}, body:String(html||'') })
