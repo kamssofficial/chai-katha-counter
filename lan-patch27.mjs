@@ -19,9 +19,12 @@ const SHELL = 'http://127.0.0.1:41739';
 
 // ---- 1. the bridge posts to the shell by address ---------------------------------
 let bridge = read('pagebridge.js');
-must(bridge.includes("fetch('/ck/printdoc'"), 'the printdoc post is not where it was');
+const oldRelativePrint = "fetch('/ck/printdoc'";
+const shellAddressedPrint = "fetch((window.__ckShellBase || '') + '/ck/printdoc'";
+const guardedShellBasePrint = "fetch(shellBase + '/ck/printdoc'";
+must(bridge.includes(oldRelativePrint) || bridge.includes(shellAddressedPrint) || bridge.includes(guardedShellBasePrint), 'the printdoc post is not where it was');
 
-if (!bridge.includes('__ckShellBase')) {
+if (!bridge.includes('window.__ckShellBase =')) {
   bridge = bridge.replace(
     "    window.__ckPageBridge = true;",
     "    window.__ckPageBridge = true;\n" +
@@ -31,7 +34,9 @@ if (!bridge.includes('__ckShellBase')) {
   );
   must(bridge.includes('__ckShellBase'), 'the shell address did not go into the bridge');
 }
-bridge = bridge.split("fetch('/ck/printdoc'").join("fetch((window.__ckShellBase || '') + '/ck/printdoc'");
+if (bridge.includes(oldRelativePrint)) {
+  bridge = bridge.split(oldRelativePrint).join(shellAddressedPrint);
+}
 bridge = bridge.split("fetch((window.__ckShellBase || '') + '/ck/printdoc'").join("fetch((window.__ckShellBase || '') + '/ck/printdoc'");
 must(!bridge.includes("fetch('/ck/printdoc'"), 'the printdoc post is still relative');
 must(bridge.includes('window.ckPosState') || bridge.includes("fetch((window.__ckShellBase || '') + '/ck/pos-state'"), 'neither the IPC busy report nor the shell-addressed legacy busy post is present');
@@ -65,8 +70,8 @@ if (!main.includes('Access-Control-Allow-Origin')) {
 // ---- 3. prove it ---------------------------------------------------------------
 must(main.includes("res.setHeader('Access-Control-Allow-Origin'"), 'the CORS header did not apply');
 must(main.includes("req.method === 'OPTIONS'"), 'the preflight answer did not apply');
-must(bridge.includes("__ckShellBase || ''") && bridge.includes(SHELL), 'the bridge still posts relative');
-must(bridge.includes("fetch((window.__ckShellBase || '') + '/ck/printdoc'"), 'the printdoc post is not addressed to the shell');
+must(bridge.includes('window.__ckShellBase =') && bridge.includes(SHELL), 'the bridge shell address is missing');
+must(bridge.includes(shellAddressedPrint) || bridge.includes(guardedShellBasePrint), 'the printdoc post is not addressed to the shell');
 must(bridge.includes('window.ckPosState') || bridge.includes("fetch((window.__ckShellBase || '') + '/ck/pos-state'"), 'the POS busy report is missing');
 
 write('main.js', main);
