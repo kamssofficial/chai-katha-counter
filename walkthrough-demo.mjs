@@ -155,7 +155,7 @@ const rectOf = async (re, sel, idx) => {
     const hits = nodes.filter((n) => {
       const r = n.getBoundingClientRect();
       if (r.width < 5 || r.height < 5) return false;
-      const txt = (n.innerText || n.value || '').trim();
+      const txt = (n.innerText || n.value || n.getAttribute('placeholder') || n.getAttribute('aria-label') || '').trim();
       return txt.length < 60 && rx.test(txt);
     });
     if (!hits.length) return null;
@@ -422,25 +422,35 @@ try {
     return { clicked: t, cart: before + ' -> ' + after };
   });
 
-  // His real items, by name where they are on screen, and by position where they are not.
-  const wanted = [['Kadak Chai', /Kadak Chai/i], ['Sulaimani', /Sulaimani/i], ['Coffee', /^Coffee/i]];
-  for (const [label, re] of wanted) {
-    const done = await addItem(label, re);
-    if (!done) {
-      const fallback = await step('add another item', async () => {
-        const before = (await state()).cart;
-        const t = await tap(/₹|Rs/i, 'the first menu item', 1000, 'button');
-        const after = (await state()).cart;
-        if (!(after > before)) throw new Error('the item did not reach the bill');
-        return { clicked: t, cart: before + ' -> ' + after };
-      });
-      if (!fallback) break;
-    }
-  }
+  // Items go in through the order screen's own search, because the menu is long and the item
+  // wanted is not necessarily among the rows on screen.
+  const addBySearch = (label, term) => step('add ' + label, async () => {
+    const before = (await state()).cart;
+    const box = await rectOf(/search name or code|^search/i, 'input', 0);
+    if (!box) throw new Error('no search box on screen, saw: ' + (await onScreen()));
+    const bp = toScreen(box);
+    await moveTo(bp.x, bp.y, 600); await hold(150);
+    await clickAt(bp.x, bp.y, 120); await hold(500);
+    await pressKey('^a');
+    await pressKey('{BACKSPACE}');
+    await typeText(term);
+    await hold(1600);
+    const hit = await rectOf(new RegExp(term, 'i'), 'button', 0);
+    if (!hit) throw new Error('no result for ' + term + ' saw: ' + (await onScreen()));
+    const hp = toScreen(hit);
+    await moveTo(hp.x, hp.y, 600); await hold(150);
+    await clickAt(hp.x, hp.y, 120); await hold(1200);
+    const after = (await state()).cart;
+    if (!(after > before)) throw new Error('the item did not reach the bill: ' + before + ' -> ' + after);
+    return { term: term, clicked: hit.text, cart: before + ' -> ' + after };
+  });
+  await addBySearch('Kadak Chai', 'Kadak');
+  await addBySearch('Sulaimani', 'Sulaimani');
+  await addBySearch('Coffee', 'Coffee');
   await hold(2600);
 
   await step('search the menu', async () => {
-    const r = await rectOf(/search name or code/i, 'input', 0);
+    const r = await rectOf(/search name or code|^search/i, 'input', 0);
     if (!r) throw new Error('no search box on screen, saw: ' + (await onScreen()));
     const p = toScreen(r);
     await moveTo(p.x, p.y, 600); await hold(150);
@@ -453,7 +463,7 @@ try {
   await step('clear the search', async () => {
     await pressKey('{ESC}');
     await hold(500);
-    const r = await rectOf(/search name or code/i, 'input', 0);
+    const r = await rectOf(/search name or code|^search/i, 'input', 0);
     if (r) { const p = toScreen(r); await moveTo(p.x, p.y, 400); await clickAt(p.x, p.y, 100); await hold(400); }
     await pressKey('^a');
     await pressKey('{BACKSPACE}');
@@ -472,8 +482,17 @@ try {
   await hold(2600);
 
   await step('back to the tables', async () => {
-    const t = await tap(/all tables/i, 'All Tables', 1800);
-    const s3 = await state();
+    let t = null;
+    try { t = await tap(/all tables|^←|^back$/i, 'back', 1800); } catch (e) {
+      await pressKey('{ESC}');
+      await hold(1200);
+    }
+    let s3 = await state();
+    if (!s3 || s3.view !== 'home') {
+      try { t = await tap(/^\s*(←|<)\s*$|all tables|table/i, 'back control', 1600, 'button', 0); } catch (e) {}
+      await hold(1000);
+      s3 = await state();
+    }
     if (!s3 || s3.view !== 'home') throw new Error('did not return to the board: ' + JSON.stringify(s3));
     return { clicked: t, view: s3.view };
   });
