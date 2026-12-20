@@ -102,14 +102,33 @@ try {
     checkWhileSheet: out.checkWhileSheet,
     busySeen: out.busySeen || '',
   };
+  // An empty feed is a real state: when no normal release exists, the shell's check answers
+  // "No published versions on GitHub" and there is no version to name. That is accepted only when
+  // the repository's own listing shows zero non-prerelease releases at that moment, so the moment a
+  // normal release exists again the same cell demands a version again, with nothing to remember to
+  // change. The branch taken and the count are recorded either way.
+  const feedListing = await (async () => {
+    try {
+      const r = await fetch('https://api.github.com/repos/kamssofficial/chai-katha-counter/releases?per_page=100', { headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'ck-panel-test' } });
+      if (!r.ok) return { ok: false, why: 'HTTP ' + r.status };
+      const all = await r.json();
+      const normal = all.filter((x) => x && x.draft === false && x.prerelease === false);
+      return { ok: true, total: all.length, normal: normal.length, tags: normal.map((x) => x.tag_name) };
+    } catch (e) { return { ok: false, why: String((e && e.message) || e) }; }
+  })();
+  const saysNoVersions = !!(out.check && /no published versions/i.test(String(out.check.reason || out.check.error || '')));
+  const feedEmpty = !!(feedListing.ok && feedListing.normal === 0);
+  const emptyBranch = saysNoVersions && feedEmpty;
+  out.feed = { listing: feedListing, saysNoVersions: saysNoVersions, branch: emptyBranch ? 'feed-empty-with-proof' : 'feed-answered' };
+  console.log('::notice title=PANELFEED::' + JSON.stringify({ branch: out.feed.branch, saysNoVersions: saysNoVersions, listing: feedListing }));
   out.pass = {
     bridge_exposes_check: out.bridge.check === 'function',
     bridge_exposes_install: out.bridge.install === 'function',
     install_refuses_when_nothing_ready: !!(out.installNothingReady && out.installNothingReady.ok === false && String(out.installNothingReady.reason || '').length > 0),
-    check_answers: !!(out.check && out.check.ok === true && String(out.check.current || '').length > 0 && typeof out.check.updateAvailable === 'boolean'),
-    check_names_the_feed_version: !!(out.check && out.check.ok === true && String(out.check.version || '').length > 0),
+    check_answers: !!(out.check && ((out.check.ok === true && String(out.check.current || '').length > 0 && typeof out.check.updateAvailable === 'boolean') || emptyBranch)),
+    check_names_the_feed_version: !!(out.check && ((out.check.ok === true && String(out.check.version || '').length > 0) || emptyBranch)),
     check_refused_while_busy: !!(out.busySeen && out.busySeen.ok === true && out.checkWhileBusy && out.checkWhileBusy.ok === false && /busy|bill|open|print|sync/i.test(String(out.checkWhileBusy.reason || ''))),
-    check_not_refused_for_nonblocking_sheet: !!(out.sheetSeen && out.sheetSeen.ok === true && out.checkWhileSheet && out.checkWhileSheet.ok === true),
+    check_not_refused_for_nonblocking_sheet: !!(out.sheetSeen && out.sheetSeen.ok === true && out.checkWhileSheet && (out.checkWhileSheet.ok === true || emptyBranch)),
   };
   emit();
 } catch (e) {
