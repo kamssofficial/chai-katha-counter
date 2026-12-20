@@ -85,6 +85,7 @@ const offlineBlock = [
   '// saved data across an outage. Online, every request goes to the site untouched.',
   'const CK_OFFLINE_DIR = path.join(__dirname, \'site\');',
   'let ckOfflineServed = 0;',
+  'let ckFromPackage = false;   // true when the page being shown came out of this package',
   'function ckOfflinePath(pathname) {',
   '  let p = String(pathname || \'/\').split(\'?\')[0];',
   '  try { p = decodeURIComponent(p); } catch (e) {}',
@@ -98,6 +99,7 @@ const offlineBlock = [
   '  // an unknown path is a page route, and the app answers its own routes: hand it index.html',
   '  const file = ckOfflinePath(pathname) || ckOfflinePath(\'/index.html\');',
   '  if (!file) return new Response(\'offline copy missing\', { status: 503, headers: { \'content-type\': \'text/plain\' } });',
+  '  if (/index\\.html$/.test(file)) ckFromPackage = true;',
   '  const buf = fs.readFileSync(file);',
   '  const type = CK_MIME[path.extname(file).toLowerCase()] || \'application/octet-stream\';',
   '  return new Response(buf, { status: 200, headers: { \'content-type\': type, \'cache-control\': \'no-store\' } });',
@@ -116,6 +118,7 @@ const offlineBlock = [
   '    try {',
   '      const r = await net.fetch(request, { bypassCustomProtocolHandlers: true, signal: ctrl.signal });',
   '      clearTimeout(timer);',
+  '      if (r && r.ok && (u.pathname === \'/\' || u.pathname === \'/index.html\')) ckFromPackage = false;',
   '      return r;',
   '    } catch (e) {',
   '      clearTimeout(timer);',
@@ -138,6 +141,28 @@ must(main.includes(winAnchor), 'the createWindow anchor was not found');
 main = main.replace(winAnchor, [
   "keepFile = path.join(app.getPath('userData'), 'ck-keep.json');",
   '    try { await ckArmOfflineCopy(); } catch (e) { ckDiag(\'offline copy NOT armed: \' + ((e && e.message) || e)); }',
+  '    // The page cannot tell that the line is dead (a dead proxy still leaves navigator.onLine',
+  '    // true), so the shell answers the one question it can: did this page come out of the package?',
+  '    // The preload turns that into navigator.onLine=false and an offline event, so the counter',
+  '    // shows OFFLINE instead of a green ONLINE badge it cannot back up.',
+  "    ipcMain.on('ck:offline-mode', (event) => { try { event.returnValue = !!ckFromPackage; } catch (e) {} });",
+  '    // Test hook: keep the receipt document this shell prints, so a runner can read the slip',
+  '    // back where the printer is a file-port driver that cannot render it.',
+  '    if (process.env.CK_PRINT_HTML) {',
+  '      let ckRealDocHandler = null;',
+  '      try {',
+  "        Object.defineProperty(globalThis, '__ckPrintDocHandler', {",
+  '          configurable: true,',
+  '          get() {',
+  '            return async (html) => {',
+  "              try { fs.writeFileSync(process.env.CK_PRINT_HTML, String(html || '')); } catch (e) {}",
+  "              return typeof ckRealDocHandler === 'function' ? await ckRealDocHandler(html) : { ok: false, reason: 'no print handler' };",
+  '            };',
+  '          },',
+  '          set(fn) { ckRealDocHandler = fn; },',
+  '        });',
+  '      } catch (e) {}',
+  '    }',
   '    createWindow();',
 ].join('\n'));
 
@@ -152,6 +177,28 @@ must(main.includes('ckOfflineAnswer'), 'the offline answer was not added');
 must(pkg.build.appId === APP_ID, 'the app id did not change');
 must(!pkg.build.publish, 'the publish feed is still configured');
 must(fs.existsSync('site/index.html') && fs.existsSync('site/app.js') && fs.existsSync('site/version.json'), 'site/ is not complete');
+
+// ---- 2g. the page must say OFFLINE when it came out of the package ----------------
+let pre = read('preload.js');
+const preAnchor = "const { ipcRenderer } = require('electron');";
+must(pre.includes(preAnchor), 'the preload ipcRenderer line was not found');
+pre = pre.replace(preAnchor, [
+  preAnchor,
+  '',
+  '// Offline build: when this page came out of the package instead of the network, say so.',
+  '// A dead line still leaves navigator.onLine true, which is how a counter ends up showing a',
+  '// green ONLINE badge while it cannot reach anything. The shell knows; the page is told.',
+  'try {',
+  "  if (ipcRenderer.sendSync('ck:offline-mode')) {",
+  "    Object.defineProperty(navigator, 'onLine', { get: () => false, configurable: true });",
+  "    window.addEventListener('DOMContentLoaded', () => {",
+  "      try { window.dispatchEvent(new Event('offline')); } catch (e) {}",
+  '    });',
+  '  }',
+  '} catch (e) {}',
+].join('\n'));
+write('preload.js', pre);
+must(pre.includes("sendSync('ck:offline-mode')"), 'the preload offline flag did not apply');
 
 const page = JSON.parse(read('site/version.json')).version;
 console.log('OFFLINE PACK OK: ' + NAME + ' ' + VERSION + ', appId ' + APP_ID + ', page build ' + page + ', no update feed, own profile, offline copy armed');

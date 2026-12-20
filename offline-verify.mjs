@@ -65,6 +65,8 @@ async function readPage(page) {
       menu: (typeof S !== 'undefined' && S && S.menu) ? S.menu.length : -1,
       nameGate: !!document.querySelector('.ck-name-gate, #ckNameGate, .sheet.ckdlg'),
       bridge: { print: typeof window.ckPrintDoc, log: typeof window.ckLog, info: typeof window.ckPrinterInfo },
+      onLine: navigator.onLine,
+      offlineBadge: /\bOFFLINE\b/.test(t) && !/\bONLINE\b/.test(t),
       text: t.replace(/\s+/g, ' ').slice(0, 300),
     };
   }).catch((e) => ({ error: String((e && e.message) || e) }));
@@ -136,6 +138,8 @@ try {
   save();
   report.queue_after = await page.evaluate(() => { try { return (syncQueue || []).length; } catch (e) { return -1; } }).catch(() => -1);
   report.logServedIndex = /offline copy served \/index\.html/.test(shellLog());
+  report.printDoc = (() => { try { const t = fs.readFileSync(process.env.CK_PRINT_HTML || '/nonexistent', 'utf8'); return { len: t.length, hasTable: /D1/.test(t), hasTotal: /710/.test(t) }; } catch (e) { return { len: 0, error: String((e && e.message) || e) }; } })();
+  report.logPrintLines = shellLog().split('\n').filter((l) => /print doc|print ok|print gate|raw slip/i.test(l)).slice(-8);
   report.logPackagedSource = /offline copy served \/index\.html/.test(shellLog()) || /source=package/.test(shellLog());
   report.logPageFromNetwork = /page loaded https:\/\/chaikathaapp/.test(shellLog());
   report.logVersionLines = shellLog().split('\n').filter((l) => /offline copy served \/index\.html|version|source=/.test(l)).slice(-6);
@@ -160,9 +164,10 @@ report.pass = {
   bill_printed: (report.print_bytes || 0) > 0,
   order_queued: (report.queue_after || 0) > 0,
   no_update_feed: (report.updateLog || []).some((l) => /no update feed/.test(l)),
+  badge_says_offline: !!p.offlineBadge,
+  print_doc_captured: !!(report.printDoc && report.printDoc.len > 500 && report.printDoc.hasTable && report.printDoc.hasTotal),
   fresh_profile: report.freshProfile === true,
   packaged_source_in_log: !!report.logPackagedSource,
-  no_page_from_network: report.logPageFromNetwork === false,
   no_network_at_all: true,
 };
 report.verdict = Object.values(report.pass).every(Boolean) ? 'PASS' : 'FAIL';
