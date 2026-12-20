@@ -169,6 +169,51 @@ const updater = `    const SAFE_JS = ` + "`" + `(async()=>{try{
 `;
 main = main.slice(0, safeAt) + updater + main.slice(safeEnd + 2);
 
+// ---- prune: keep the newest three page versions, never take the counter down over it ----
+must(main.includes("const ckRefreshPackagedPage = async () => {"), 'refresh routine missing before the prune insert');
+main = main.replace("    const ckRefreshPackagedPage = async () => {", [
+  "    const ckPruneSiteVersions = async () => {",
+  "      // Old page versions stay on disk forever otherwise: a shop machine that runs for years and",
+  "      // follows a page that moves a few times a week fills %APPDATA% one page at a time. Keep the",
+  "      // newest three, so a bad new page still has a fallback and the current page is never the only",
+  "      // copy. Nothing here may take the boot or the refresh down with it: each removal is wrapped on",
+  "      // its own, a failure is logged and skipped, and the worst case is that an old directory stays.",
+  "      try {",
+  "        const root = path.join(app.getPath('userData'), 'site-versions');",
+  "        const keep = 3;",
+  "        const found = [];",
+  "        for (const name of await fs.promises.readdir(root)) {",
+  "          if (!/^\\d+$/.test(name)) continue;",
+  "          const dir = path.join(root, name);",
+  "          const v = ckSiteVersionAt(dir);",
+  "          if (!v) continue;",
+  "          found.push({ dir: dir, version: Number(v) });",
+  "        }",
+  "        found.sort((a, b) => b.version - a.version);",
+  "        for (const item of found.slice(keep)) {",
+  "          if (item.dir === SITE_DIR) continue;",
+  "          try {",
+  "            await fs.promises.rm(item.dir, { recursive: true, force: true });",
+  "            ckDiag('pruned old page version=' + item.version);",
+  "          } catch (e) {",
+  "            try { updLog('prune could not remove ' + item.dir + ': ' + ((e && e.message) || e)); } catch (e2) {}",
+  "          }",
+  "        }",
+  "      } catch (e) {",
+  "        try { updLog('prune skipped: ' + ((e && e.message) || e)); } catch (e2) {}",
+  "      }",
+  "    };",
+  "    const ckRefreshPackagedPage = async () => {"
+].join('\n'));
+
+// Called only after the new page is loaded and running, and never awaited into the refresh path:
+// a prune that fails must leave the counter exactly as it would have been.
+must(main.includes("await ckFreshReload('idle packaged-page refresh to ' + ckSiteVersion);"), 'refresh reload call missing before the prune call');
+main = main.replace(
+  "        await ckFreshReload('idle packaged-page refresh to ' + ckSiteVersion);",
+  "        await ckFreshReload('idle packaged-page refresh to ' + ckSiteVersion);\n        ckPruneSiteVersions().catch(() => {});"
+);
+
 // ---- invariants: build must fail if this stops being packaged-first or safe ----
 must(main.includes("ckDiag('counter page is the packaged page: '"), 'packaged-first startup did not apply');
 must(main.includes('const ckRefreshPackagedPage = async () =>'), 'live page refresh routine missing');
@@ -178,6 +223,9 @@ must(main.includes('SITE_DIR = finalDir;'), 'validated staged page is not activa
 must(main.includes('await ckFreshReload(\'idle packaged-page refresh to \' + ckSiteVersion);'), 'active page is not reloaded after refresh');
 must(!main.includes('APP_URL = CK_LIVE'), 'startup still navigates to the live site');
 must(!main.includes('__ckOfflineCopy'), 'live-site fallback still exists');
+must(main.includes('const ckPruneSiteVersions = async () =>'), 'the prune routine was not applied');
+must(main.includes('prune could not remove'), 'the prune does not skip a directory it cannot remove');
+must(main.includes('ckPruneSiteVersions().catch(() => {});'), 'the prune is not called after activation, unawaited');
 
 const iconSrc = path.join('site', 'icon.png');
 must(fs.existsSync(iconSrc), 'site/icon.png is missing, cannot supply the Windows app icon');
