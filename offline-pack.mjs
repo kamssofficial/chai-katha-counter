@@ -321,6 +321,39 @@ write('preload.js', pre);
 must(pre.includes("sendSync('ck:offline-mode')"), 'the preload offline flag did not apply');
 
 
+// ---- 2g2. the shell's own print gate must not stamp a bill it did not print ----------
+// lan13.js re-registers pos:print at startup, so this is the handler the page actually
+// reaches. It answered Chromium's word and stamped the bill printed; a print that failed
+// was then skipped on the retry as "already printed". The stamp now follows the spooler.
+let lan = read('lan13.js');
+const gateOld = [
+  '      const result = await new Promise((resolve) => {',
+  '        event.sender.print(Object.assign({}, base, { silent: true, deviceName: \'\' }), (ok, reason) => {',
+  '          if (ok) return resolve({ ok: true });',
+  '          event.sender.print(Object.assign({}, base, { silent: false }), (ok2, reason2) => resolve({ ok: !!ok2, fallback: true, reason: reason || reason2 }));',
+  '        });',
+  '      });',
+  '      currentPrintId = \'\';',
+  '      if (result.ok && id) markPrinted(id + \':\' + kind);',
+  '      return result;',
+].join('\n');
+must(lan.includes(gateOld), 'the lan13 print gate is not the one this patch expects');
+lan = lan.replace(gateOld, [
+  '      const ckBefore = globalThis.__ckSpool ? await globalThis.__ckSpool() : { ok: true };',
+  '      const result = await new Promise((resolve) => {',
+  '        event.sender.print(Object.assign({}, base, { silent: true, deviceName: \'\' }), (ok, reason) => {',
+  '          if (ok) return resolve({ ok: true });',
+  '          event.sender.print(Object.assign({}, base, { silent: false }), (ok2, reason2) => resolve({ ok: !!ok2, fallback: true, reason: reason || reason2 }));',
+  '        });',
+  '      });',
+  '      currentPrintId = \'\';',
+  '      const verdict = (result.ok && globalThis.__ckVerifyPrinted) ? await globalThis.__ckVerifyPrinted(ckBefore, result) : result;',
+  '      if (verdict && verdict.ok && id) markPrinted(id + \':\' + kind);',
+  '      return verdict;',
+].join('\n'));
+write('lan13.js', lan);
+must(lan.includes('__ckVerifyPrinted(ckBefore, result)'), 'the lan13 print gate verdict did not apply');
+
 // ---- 2h. printed must mean paper on the page side too -------------------------------
 // The page marks a bill printed as soon as its print call comes back. Two paths reach the
 // printer: the receipt-document bridge (answers a real result) and window.print (answers

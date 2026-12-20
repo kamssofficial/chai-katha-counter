@@ -27,6 +27,11 @@ const ps = (cmd) => new Promise((res) => {
     { timeout: 60000, windowsHide: true }, (e, out, err) => res(String(out || err || (e && e.message) || '').trim()));
 });
 const printerStatus = async () => (await ps("(Get-Printer -Name CKTest -ErrorAction SilentlyContinue).PrinterStatus"));
+// The shell prints silently to the default printer, so every case runs with the test printer
+// as the only printer there is: otherwise a paused or missing test printer just lets the print
+// go to "Microsoft Print to PDF" and every state looks healthy.
+const onlyTestPrinter = () => ps("Get-Printer | Where-Object { $_.Name -ne 'CKTest' } | ForEach-Object { Remove-Printer -Name $_.Name -ErrorAction SilentlyContinue }; Start-Sleep -Seconds 1; (Get-Printer | Select-Object -ExpandProperty Name) -join ','");
+const setDefaultPrinter = () => ps("$p = Get-CimInstance Win32_Printer -Filter \"Name='CKTest'\"; if ($p) { Invoke-CimMethod -InputObject $p -MethodName SetDefaultPrinter | Out-Null }; Start-Sleep -Milliseconds 800; (Get-CimInstance Win32_Printer | Where-Object { $_.Default -eq $true } | Select-Object -ExpandProperty Name)");
 
 async function counterPage(app) {
   const deadline = Date.now() + 180000;
@@ -47,7 +52,7 @@ const boardState = (page) => page.evaluate(() => {
   return {
     orders: (S.orders || []).length,
     printedOrders: printed,
-    printedCards: document.querySelectorAll('button').length && printed,
+    printedCards: document.querySelectorAll('#ckPrintedGrid [data-ckbill]').length,
     view: (typeof S !== 'undefined' && S && S.view) || '',
     failMsg: (() => { try { const el = document.querySelector('.ckfailmsg'); return el ? (el.innerText || '').replace(/\s+/g, ' ').slice(0, 140) : ''; } catch (e) { return ''; } })(),
     retryBtn: (() => { try { return [...document.querySelectorAll('.ckfailmsg button')].map((b) => (b.innerText || '').trim()).join('|'); } catch (e) { return ''; } })(),
@@ -96,12 +101,11 @@ async function runCase(name, setup, table) {
       await page.getByRole('button', { name: /save name/i }).first().click({ timeout: 8000 }).catch(() => {});
       await sleep(5000);
     }
+    // The shell prints to the default printer, so the test printer must be the only one.
+    out.printers = await onlyTestPrinter();
+    out.defaultPrinter = await setDefaultPrinter();
     out.before = await boardState(page);
     out.cart = await takeBill(page, table);
-    // Save the bill first and let it land on the board. Printing a saved bill is the path the
-    // shop uses for a reprint, and it is the one where the shell can build a raw ESC/POS slip:
-    // printing straight out of the cart prints the page's HTML document, which this runner's
-    // text-only driver cannot render, so nothing would reach the port either way.
     out.saveCall = await page.evaluate(() => { try { saveBill(); return 'saved'; } catch (e) { try { saveBillAndPrint(); return 'saved+printed'; } catch (e2) { return String((e2 && e2.message) || e2); } } }).catch((e) => String(e).slice(0, 160));
     let orderId = '';
     for (let i = 0; i < 40 && !orderId; i++) {
@@ -109,30 +113,45 @@ async function runCase(name, setup, table) {
       if (!orderId) await sleep(250);
     }
     out.orderId = orderId;
+    try { await page.evaluate(() => { try { go('home'); } catch (e) {} }); } catch (e) {}
     await sleep(1200);
+    out.before = await boardState(page);
     const bytes0 = bytes();
     const t0 = Date.now();
+    // the one-tap reprint on the printed-bills card: the path the shop actually uses
     out.printCall = await page.evaluate((id) => {
-      try { printBill(id); return 'printBill'; }
+      try { reprintBill(id); return 'reprintBill'; }
       catch (e) {
-        try { reprintBill(id); return 'reprintBill'; }
+        try { printBill(id); return 'printBill'; }
         catch (e2) { return String((e2 && e2.message) || e2); }
       }
     }, orderId).catch((e) => String(e).slice(0, 160));
-    // wait for paper, or for the page to give up and say it did not print
-    const deadline = Date.now() + 30000;
     let marked = false;
+    let failure = '';
+    const deadline = Date.now() + 34000;
     while (Date.now() < deadline) {
-      const st = await boardState(page).catch(() => null);
-      if (st && st.printedOrders > (out.before.printedOrders || 0)) { marked = true; break; }
-      if (bytes() > bytes0) { await sleep(2500); marked = (await boardState(page)).printedOrders > (out.before.printedOrders || 0); break; }
-      await sleep(250);
+      const st = await page.evaluate(() => {
+        const grid = document.getElementById('ckPrintedGrid');
+        const el = document.querySelector('.ckfailmsg');
+        return {
+          cards: document.querySelectorAll('#ckPrintedGrid [data-ckbill]').length,
+          html: grid ? grid.innerHTML : '',
+          fail: el ? (el.innerText || '').replace(/\s+/g, ' ').slice(0, 160) : '',
+          retry: [...document.querySelectorAll('.ckfailmsg button')].map((b) => (b.innerText || '').trim()).join('|'),
+        };
+      }).catch(() => null);
+      if (st) {
+        if (st.cards > (out.before.printedCards || 0) || (st.html && out.orderId && st.html.includes(out.orderId))) { marked = true; out.failPanel = st.fail; break; }
+        if (st.fail) { failure = st.fail; out.retryBtn = st.retry; break; }
+      }
+      await sleep(300);
     }
     out.ms_to_paper = bytes() > bytes0 ? Date.now() - t0 : -1;
     out.paper_bytes = bytes() - bytes0;
-    await sleep(1500);
+    await sleep(2000);
     out.after = await boardState(page);
-    out.markedPrinted = out.after.printedOrders > (out.before.printedOrders || 0);
+    out.markedPrinted = marked || out.after.printedCards > (out.before.printedCards || 0);
+    out.failureShown = failure || out.after.failMsg || '';
     out.ms_to_marked = marked ? Date.now() - t0 : -1;
     out.pagePrint = await page.evaluate(async () => {
       const before = { ok: window.__ckPrintOk, at: Date.now() };
@@ -197,7 +216,8 @@ report.pass = {
   paused_window_print_false: !!(pz.pagePrint && pz.pagePrint.ok === false),
   missing_window_print_false: !!(mi.pagePrint && mi.pagePrint.ok === false),
   error_window_print_false: !!(er.pagePrint && er.pagePrint.ok === false),
-  paused_shows_failure: !!(pz.after && (pz.after.failMsg || pz.after.retryBtn)),
+  paused_shows_failure: !!pz.failureShown,
+  paused_retry_offered: !!pz.retryBtn,
   healthy_paper_bytes: (h.paper_bytes || 0) > 0,
   paused_not_marked: pz.markedPrinted === false,
   paused_bill_stays: (pz.after && pz.after.orders || 0) > 0,
