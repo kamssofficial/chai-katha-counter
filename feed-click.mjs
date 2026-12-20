@@ -41,11 +41,29 @@ const readFile = (p) => {
     page.setDefaultTimeout(20000);
     await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(10000);
-    if (await page.evaluate(() => !!document.querySelector('.ck-name-gate, #ckNameGate'))) {
-      await page.locator('input').first().fill('Test Counter').catch(() => {});
-      await page.getByRole('button', { name: /save name/i }).first().click().catch(() => {});
-      await page.waitForTimeout(1500);
+    // The first-run naming dialog, by every name it has had: if it is up, the board is behind a
+    // modal and a click that lands on a card can still do nothing. Recorded before any interaction
+    // and again after it is dismissed, so the verdict says which state it measured.
+    const gateState = () => page.evaluate(() => {
+      const hit = document.querySelector('#ckNameGate, .ck-name-gate, .ckdlg, [role=dialog]');
+      const text = (hit ? String(hit.innerText || hit.textContent || '') : '').replace(/\s+/g, ' ').trim();
+      const btns = hit ? Array.from(hit.querySelectorAll('button')).map((b) => String(b.textContent || '').trim()) : [];
+      return { present: !!hit, id: hit ? String(hit.id || '') : '', cls: hit ? String(hit.className || '').slice(0, 80) : '', text: text.slice(0, 240), buttons: btns };
+    });
+    out.gateBefore = await gateState();
+    out.bodyHeadBefore = await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').trim().slice(0, 240));
+    if (out.gateBefore.present) {
+      // Dismiss it the way a shop would: type a name and press the save button.
+      try {
+        const box = page.locator('#ckNameGate input, .ck-name-gate input, .ckdlg input, [role=dialog] input').first();
+        await box.fill('Test Counter', { timeout: 10000 });
+        const save = page.locator('#ckNameGate button, .ck-name-gate button, .ckdlg button, [role=dialog] button').filter({ hasText: /save name/i }).first();
+        await save.click({ timeout: 10000 });
+      } catch (e) { out.gateDismissErr = String((e && e.message) || e).split('\n')[0]; }
+      await page.waitForTimeout(2000);
     }
+    out.gateAfter = await gateState();
+    out.bodyHeadAfter = await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').trim().slice(0, 240));
     out.pageUrl = page.url();
     out.origin = await page.evaluate(() => location.origin);
     // The packaged page's own version marker, read from inside the install.
@@ -77,8 +95,11 @@ const readFile = (p) => {
       const r = card.getBoundingClientRect();
       const cx = Math.round(r.left + r.width / 2), cy = Math.round(r.top + r.height / 2);
       const top = document.elementFromPoint(cx, cy);
+      const chain = [];
+      for (let n = top; n && chain.length < 5; n = n.parentElement) { chain.push(n.tagName + (n.id ? '#' + n.id : '') + (n.className ? '.' + String(n.className).split(/\s+/).slice(0, 2).join('.') : '')); }
       return { cx: cx, cy: cy, cardTag: card.tagName, cardCls: String(card.className || '').slice(0, 60),
         topTag: top ? top.tagName : '', topId: top ? String(top.id || '') : '', topCls: top ? String(top.className || '').slice(0, 60) : '',
+        topChain: chain.join(' < '),
         topIsCard: !!(top && (top === card || card.contains(top) || top.contains(card))),
         winW: window.innerWidth, winH: window.innerHeight, view: (() => { try { return String(S.view); } catch (e) { return 'unreadable'; } })() };
     });
