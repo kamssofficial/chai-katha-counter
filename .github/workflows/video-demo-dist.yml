@@ -54,6 +54,20 @@ jobs:
           try { $v = (& ffmpeg -version 2>&1 | Select-Object -First 1) } catch {}
           if (-not $v) { choco install ffmpeg -y --no-progress | Out-Host }
           Write-Host ("ffmpeg: " + (& ffmpeg -version 2>&1 | Select-Object -First 1))
+      - name: Silent printer
+        shell: pwsh
+        run: |
+          $dir = 'C:\ck-print'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $port = Join-Path $dir 'bill.txt'
+          try { Add-PrinterPort -Name $port -ErrorAction Stop; Write-Host ('port ok ' + $port) } catch { Write-Host ('port failed: ' + $_.Exception.Message) }
+          $drv = 'Generic / Text Only'
+          try { Add-PrinterDriver -Name $drv -ErrorAction Stop; Write-Host 'driver ok' } catch { Write-Host ('driver failed: ' + $_.Exception.Message) }
+          try { Add-Printer -Name 'CK Silent' -DriverName $drv -PortName $port -ErrorAction Stop; Write-Host 'printer ok' } catch { Write-Host ('printer failed: ' + $_.Exception.Message) }
+          try { $p = Get-CimInstance -ClassName Win32_Printer -Filter "Name='CK Silent'"; if ($p) { Invoke-CimMethod -InputObject $p -MethodName SetDefaultPrinter | Out-Null; Write-Host 'default set' } } catch { Write-Host ('default failed: ' + $_.Exception.Message) }
+          Get-Printer | Select-Object Name,DriverName,PortName | Format-Table -AutoSize | Out-String | Write-Host
+          $d = Get-CimInstance -ClassName Win32_Printer | Where-Object { $_.Default } | Select-Object -ExpandProperty Name
+          Write-Host ('default printer now: ' + $d)
       - name: Printers
         shell: pwsh
         run: |
