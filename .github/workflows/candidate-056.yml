@@ -528,8 +528,91 @@ jobs:
 
   # Nothing reaches the shop until the update round trip, the printing gate and the
   # live page on an upgraded counter have all passed in this same run.
+  # The page the build actually ships, asked the only question that matters to a shop: does a tap
+  # on a table open the table, on the artifact, with no network? 0.1.54 shipped page 888, whose
+  # naming gate never drew its sheet, so a fresh install could not take an order at all. Nothing in
+  # the suite looked at the packaged page until this job; a build whose own page cannot open a table
+  # does not go out.
+  pageproof:
+    needs: build-new
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-new
+          path: dist
+      - name: Install the build under test
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1).FullName
+          if (-not $setup) { throw 'no installer in the artifact' }
+          $app = $null
+          $tried = @()
+          for ($try = 1; $try -le 3 -and -not $app; $try++) {
+            try { $p = Start-Process -FilePath $setup -ArgumentList '/S','/D=C:\CKP' -Wait -PassThru -ErrorAction Stop; $tried += "try $try exit $($p.ExitCode)" }
+            catch { $tried += "try $try threw: $($_.Exception.Message)" }
+            for ($i = 0; $i -lt 45; $i++) {
+              Start-Sleep -Seconds 2
+              $app = (Get-ChildItem 'C:\CKP' -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1)
+              if ($app) { break }
+            }
+            if (-not $app) { Start-Sleep -Seconds 5 }
+          }
+          if (-not $app) { throw ("the build did not install: " + ($tried -join ' | ')) }
+          "CK_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "installed $($app.FullName) version $($app.VersionInfo.ProductVersion) ($($tried -join ', '))"
+      - name: Playwright for the launch
+        shell: pwsh
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'playwright did not install' }
+      - name: Read the page packed in the build
+        shell: pwsh
+        run: |
+          $asar = Get-ChildItem 'C:\CKP' -Recurse -Filter 'app.asar' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $asar) { throw 'no app.asar in the installed build' }
+          $t = [System.IO.File]::ReadAllText($asar.FullName, [System.Text.Encoding]::GetEncoding(28591))
+          $v = ([regex]::Matches($t, 'APP_VERSION\s*=\s*"?([0-9]{2,6})') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique) -join ','
+          Write-Host "packaged page APP_VERSION: $v"
+          Write-Host ('::error title=PACKEDPAGE::APP_VERSION ' + $v)
+      - name: Tap a table on the packaged page, with no network and with it
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-pageproof
+          CK_RAW_DUMP: ${{ runner.temp }}\ck-pageproof-raw.bin
+        run: |
+          $out = (& node feed-click.mjs 2>&1 | Out-String)
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { Write-Host "feed-click.mjs exited $LASTEXITCODE" }
+      - name: Gate the release on the packaged page taking a tap
+        if: always()
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'feed-click-report.json')) { throw 'the page proof wrote no report' }
+          $r = Get-Content 'feed-click-report.json' -Raw | ConvertFrom-Json
+          if ($r.fatal) { throw ("the page proof did not finish: " + $r.fatal) }
+          $off = $r.modes.offline; $on = $r.modes.online
+          $line = [ordered]@{
+            pageVersion = if ($on) { $on.pageVersion } else { $null }
+            offlineGate = if ($off -and $off.gateBefore) { "class=$($off.gateBefore.gateClassOn) sheet=$($off.gateBefore.sheetPresent)" } else { $null }
+            offlineOpens = if ($off) { $off.anyGestureOpens } else { $null }
+            onlineGate = if ($on -and $on.gateBefore) { "class=$($on.gateBefore.gateClassOn) sheet=$($on.gateBefore.sheetPresent)" } else { $null }
+            onlineDismissed = if ($on) { $on.gateDismissed } else { $null }
+            onlineOpens = if ($on) { $on.anyGestureOpens } else { $null }
+            onlinePrintBytes = if ($on) { $on.printBytes } else { $null }
+          }
+          $json = ($line | ConvertTo-Json -Compress)
+          Write-Host $json
+          Write-Host ('::error title=PAGEPROOF::' + $json)
+          if (-not $off -or -not $on) { throw 'the page proof did not run both modes' }
+          if (-not $off.anyGestureOpens) { throw "the packaged page does not open a table with no network (page $($off.pageVersion))" }
+          if (-not $on.anyGestureOpens) { throw "the packaged page does not open a table with the network up (page $($on.pageVersion))" }
+          Write-Host 'the packaged page opens a table on a tap, offline and online'
+
   publish:
-    needs: [updater, lan, liveproof, startuprefresh]
+    needs: [updater, lan, liveproof, startuprefresh, pageproof]
     # Nothing publishes by itself any more: the release moment is a person's decision, and
     # the build goes out together with the page and the app. A push builds and proves only.
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == 'yes' }}
