@@ -79,12 +79,16 @@ const NOW = Date.now();
 const ORDER = { id: 'raw-1', num: 1, type: 'table', ref: 'D1', status: 'new', waiter: 'Test Waiter', dev: 'test',
   items: [{ id: 'm1', name: 'Kadak Chai', qty: 2, price: 15 }], discount: 0, note: '', createdAt: NOW, updatedAt: NOW, savedAt: NOW };
 
-const launch = async (name, extraEnv) => {
+const launch = async (name, extraEnv, opts) => {
   const profile = path.join(process.env.CK_PROFILE, name);
   fs.mkdirSync(profile, { recursive: true });
+  const args = [`--user-data-dir=${profile}`, '--no-sandbox'];
+  // Every launch is offline unless a caller asks for the network: the shop's counter has to work
+  // with none, and the only reason to leave it up is to compare the two states in one run.
+  if (!(opts && opts.online)) args.splice(1, 0, '--proxy-server=127.0.0.1:9');
   const app = await electron.launch({
     executablePath: EXE,
-    args: [`--user-data-dir=${profile}`, '--proxy-server=127.0.0.1:9', '--no-sandbox'],
+    args: args,
     env: Object.assign({}, process.env, extraEnv || {}),
     timeout: 120000,
   });
@@ -292,6 +296,51 @@ try {
   const d4id = (d4.pageResp && d4.pageResp.order) || '';
   if (d4id) await lanCase(page, 'lan-bill', 'bill', d4id);
 
+  // ---- why a click misses: the card's pointer-events, its ancestors', and the app's state ----
+  // A covering overlay would come back from elementFromPoint. The ancestor coming back at the
+  // child's own centre is what a child that does not accept pointer events looks like: the hit
+  // falls through to the nearest ancestor that does. So read the whole chain, in both network
+  // states, and let the numbers say which it is.
+  const boardState = async (pg) => pg.evaluate(() => {
+    const nodes = Array.from(document.querySelectorAll('div,button,a,td,li,span'));
+    const cands = nodes.filter((n) => {
+      const t = String(n.textContent || '').replace(/\s+/g, ' ').trim();
+      return /^D1(\b|$)/.test(t) && t.length <= 24;
+    });
+    let card = null, bestArea = Infinity;
+    for (const n of cands) {
+      const r = n.getBoundingClientRect();
+      const a = r.width * r.height;
+      if (r.width > 4 && r.height > 4 && a < bestArea) { card = n; bestArea = a; }
+    }
+    const chain = [];
+    let n = card;
+    while (n && n !== document.documentElement) {
+      const cs = getComputedStyle(n);
+      const r = n.getBoundingClientRect();
+      chain.push({ tag: n.tagName, id: String(n.id || ''), cls: String(n.className || '').slice(0, 50),
+        pe: cs.pointerEvents, disp: cs.display, vis: cs.visibility, op: cs.opacity,
+        box: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] });
+      n = n.parentElement;
+    }
+    const app = document.getElementById('app');
+    let top = null, cx = 0, cy = 0;
+    if (card) {
+      const r = card.getBoundingClientRect();
+      cx = Math.round(r.left + r.width / 2); cy = Math.round(r.top + r.height / 2);
+      const el = document.elementFromPoint(cx, cy);
+      top = el ? { tag: el.tagName, id: String(el.id || ''), cls: String(el.className || '').slice(0, 50) } : null;
+    }
+    return {
+      online: navigator.onLine, cx: cx, cy: cy, top: top,
+      cardFound: !!card, chain: chain,
+      appClass: String((app && app.className) || ''),
+      appAttrs: app ? Array.from(app.attributes).map((a) => a.name + '=' + String(a.value).slice(0, 40)) : [],
+      bodyClass: String(document.body.className || ''),
+      dpr: window.devicePixelRatio,
+    };
+  });
+
   // ---- the offline board has to be clickable, with no network at all ----
   // This launch already runs with the network blackholed and the page served from the shell's own
   // packaged copy. Everything above drives the app through its own functions; this drives it the
@@ -350,6 +399,7 @@ try {
       };
     });
     out.clickProof = spot;
+    out.boardOffline = await boardState(page);
     if (!spot.err) {
       await page.mouse.click(spot.cx, spot.cy);
       await page.waitForTimeout(900);
@@ -367,6 +417,30 @@ try {
       }
     }
   } catch (e) { out.clickErr = String((e && e.message) || e); }
+  // The same readings with the network up, in the same run, so the comparison is the evidence.
+  try {
+    const on = await launch('online', {}, { online: true });
+    await on.page.waitForTimeout(9000);
+    out.boardOnline = await boardState(on.page);
+    const onSpot = await on.page.evaluate(() => {
+      const nodes = Array.from(document.querySelectorAll('div,button,a,td,li,span'));
+      const cands = nodes.filter((n) => {
+        const t = String(n.textContent || '').replace(/\s+/g, ' ').trim();
+        return /^D1(\b|$)/.test(t) && t.length <= 24;
+      });
+      let card = null, bestArea = Infinity;
+      for (const n of cands) { const r = n.getBoundingClientRect(); const a = r.width * r.height; if (r.width > 4 && r.height > 4 && a < bestArea) { card = n; bestArea = a; } }
+      if (!card) return { err: 'no D1 card online' };
+      const r = card.getBoundingClientRect();
+      return { cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2) };
+    });
+    if (!onSpot.err) {
+      await on.page.mouse.click(onSpot.cx, onSpot.cy);
+      await on.page.waitForTimeout(900);
+      out.onlineClickView = await on.page.evaluate(() => { try { return String(S.view); } catch (e) { return 'unreadable'; } });
+    }
+    try { await Promise.race([on.app.close(), sleep(8000)]); } catch (e) {}
+  } catch (e) { out.onlineProbeErr = String((e && e.message) || e); }
   out.offline_board_click_opens_table = out.clickOpened === true;
   out.offline_click_then_print = out.offline_board_click_opens_table === true && (out.clickPrintBytes || 0) > 0;
 
@@ -457,6 +531,9 @@ try {
     pageOrigin: out.origin,
     windowsAtStartup: out.windowsAtStartup || null,
     clickProof: out.clickProof || null,
+    boardOffline: out.boardOffline || null,
+    boardOnline: out.boardOnline || null,
+    onlineClickView: out.onlineClickView || '',
     clickView: out.clickView || '',
     clickPrintBytes: out.clickPrintBytes || 0,
     clickPrintMode: out.clickPrintMode || '',
