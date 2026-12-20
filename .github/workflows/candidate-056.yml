@@ -1,0 +1,583 @@
+name: Candidate build, test, publish
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish this build to the feed (yes/no)'
+        required: false
+        default: 'no'
+  # a push that touches the shell patch, the bridge or the tests builds and tests
+  # straight away, so a change cannot sit untested in the repo
+  push:
+    # Only my own files. The page agent pushes the web bundle and tools to this same
+    # repo under the same instruction, and its commits must not start this pipeline or
+    # reach the publish job.
+    paths:
+      - 'lan-patch*.mjs'
+      - 'pagebridge.js'
+      - 'lan13.js'
+      - 'fetch-site.js'
+      - 'lan-test16.mjs'
+      - 'offline-print5.mjs'
+      - 'updater-test.mjs'
+      - 'update-panel.mjs'
+      - 'startup-refresh-test.mjs'
+      - '.github/workflows/candidate-056.yml'
+permissions:
+  contents: write
+jobs:
+  # The older build, the one a counter is already running. It has the updater in it,
+  # which is what makes it able to pick up the newer one by itself.
+  build-old:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Fetch the counter page from the live site
+        run: node fetch-site.js
+      - name: Apply the shell changes
+        shell: pwsh
+        env:
+          CK_VERSION: '0.1.51'
+        run: |
+          node lan-patch24.mjs
+          if ($LASTEXITCODE -ne 0) { throw "lan-patch24.mjs failed with exit code $LASTEXITCODE" }
+      - name: Install
+        run: npm install --no-audit --no-fund
+      - name: Build the older build, do not publish
+        run: npx electron-builder --win --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-old
+          path: |
+            dist/*.exe
+            dist/*.blockma*
+            dist/latest.yml
+
+  # The newer build, the one the older one has to find and install by itself.
+  build-new:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Fetch the counter page from the live site
+        run: node fetch-site.js
+      - name: Apply the shell changes
+        shell: pwsh
+        env:
+          CK_VERSION: '0.1.55'
+        run: |
+          # Fail fast: pwsh keeps going after a failed command, and a patch that dies here must
+          # stop the build. A build that ships an unpatched file is worse than a red run.
+          foreach ($p in 24..31) {
+            node "lan-patch$p.mjs"
+            if ($LASTEXITCODE -ne 0) { throw "lan-patch$p.mjs failed with exit code $LASTEXITCODE" }
+          }
+      - name: Prove the preload the package will carry
+        shell: pwsh
+        run: |
+          # A build that ships a different preload than the one the chain produced is a fault of
+          # the same class as a check that never ran. Print the hash of the source preload and of
+          # the copy inside the packaged asar, with the two markers that matter, into the run.
+          $src = Get-Content preload.js -Raw
+          $h = (Get-FileHash preload.js -Algorithm SHA256).Hash.ToLower()
+          Write-Host "::notice title=PRELOADPROOF-SOURCE::sha256=$h bytes=$((Get-Item preload.js).Length) hasCkPrintDoc=$($src.Contains('ckPrintDoc')) hasPrintDocInvoke=$($src.Contains('ck:print-doc'))"
+      - name: Install
+        run: npm install --no-audit --no-fund
+      - name: Build the newer build, do not publish
+        run: npx electron-builder --win --publish never
+      - name: Prove the preload inside the package
+        shell: pwsh
+        run: |
+          $asar = 'dist/win-unpacked/resources/app.asar'
+          if (-not (Test-Path $asar)) { Write-Host "::warning title=PRELOADPROOF-ASAR::no asar at $asar"; exit 0 }
+          node -e "try{const a=require('@electron/asar');const b=a.extractFile(process.argv[1],'preload.js');const c=require('crypto').createHash('sha256').update(b).digest('hex');const s=b.toString('utf8');console.log('::notice title=PRELOADPROOF-ASAR::sha256='+c+' bytes='+b.length+' hasCkPrintDoc='+s.includes('ckPrintDoc')+' hasPrintDocInvoke='+s.includes('ck:print-doc'))}catch(e){console.log('::warning title=PRELOADPROOF-ASAR::'+e.message)}" $asar
+      - name: Check what was built
+        shell: pwsh
+        run: |
+          Get-ChildItem dist | Select-Object Name,Length | Format-Table | Out-String | Write-Host
+          if (-not (Test-Path dist/latest.yml)) { throw 'latest.yml was not produced by the build' }
+          Get-Content dist/latest.yml | Write-Host
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-new
+          path: |
+            dist/*.exe
+            dist/*.blockma*
+            dist/latest.yml
+
+  # Does an installed counter pick up the newer build with nobody touching it, and
+  # does an open bill stop the install until the next close?
+  updater:
+    needs: [build-old, build-new]
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-old
+          path: dist-old
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-new
+          path: dist-new
+      - name: Install the older build the way the shop installs it
+        shell: pwsh
+        run: |
+          Get-ChildItem dist-old | Select-Object Name,Length | Format-Table | Out-String | Write-Host
+          Write-Host '--- feed build (dist-old/latest.yml) ---'
+          Get-Content dist-old/latest.yml | Write-Host
+          Write-Host '--- newer build (dist-new/latest.yml) ---'
+          Get-Content dist-new/latest.yml | Write-Host
+          $setup = (Get-ChildItem dist-old -Filter '*.exe' | Select-Object -First 1).FullName
+          if (-not $setup) { throw 'no installer in dist-old' }
+          Start-Process -FilePath $setup -ArgumentList '/S','/D=C:\CKOLD' -Wait
+          Start-Sleep -Seconds 5
+          $app = (Get-ChildItem 'C:\CKOLD' -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1).FullName
+          if (-not $app) { throw 'no counter exe after install' }
+          "CK_EXE=$app" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "installed: $app ($((Get-Item $app).VersionInfo.ProductVersion))"
+      - name: Run the update round-trip test
+        shell: pwsh
+        env:
+          CK_DIST_OLD: dist-old
+          CK_DIST_NEW: dist-new
+          # The plain-quit install was proven in run 50360755118. This run proves the other
+          # way a counter installs: the nightly quiet hour, on a machine nobody closes.
+          CK_CLOSE_MODE: quiet
+        run: |
+          node -v
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund
+          npm ls playwright
+          # The job log is not readable from outside, so the test's own output goes
+          # into an annotation where it can actually be read.
+          $out = (& node updater-test.mjs 2>&1 | Out-String)
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) {
+            $flat = ($out -replace "`r?`n", " | ")
+            if ($flat.Length -gt 5500) { $flat = $flat.Substring(0, 5500) }
+            Write-Host ("::error title=UPDATERLOG::" + $flat)
+          }
+          exit $LASTEXITCODE
+      - name: Show the report and the app update log
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path updater-report.json) { Get-Content updater-report.json -Raw | Write-Host }
+          foreach ($p in @("$env:APPDATA\chai-katha-counter\ck-update.log", "$env:APPDATA\Chai Katha Counter\ck-update.log")) {
+            if (Test-Path $p) { Write-Host "--- $p ---"; Get-Content $p -Tail 40 | Write-Host }
+          }
+          Write-Host "installed version now: $((Get-Item $env:CK_EXE).VersionInfo.ProductVersion)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: updater-report
+          path: updater-report.json
+
+  # The printing gate, on the newer build: raw ESC/POS slips and the document fallback.
+  lan:
+    needs: build-new
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-new
+          path: dist
+      - name: Install the candidate counter
+        shell: pwsh
+        run: |
+          Get-ChildItem dist | Select-Object Name,Length | Format-Table | Out-String | Write-Host
+          $setup = (Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1).FullName
+          if (-not $setup) { throw 'no installer in the artifact' }
+          # The installer can return before the files are on disk, and a 10s look has already failed
+          # twice today on a loaded runner. Wait for the exe, up to 90s, over three attempts.
+          $app = $null
+          $tried = @()
+          for ($try = 1; $try -le 3 -and -not $app; $try++) {
+            try { $p = Start-Process -FilePath $setup -ArgumentList '/S','/D=C:\CK' -Wait -PassThru -ErrorAction Stop; $tried += "try $try exit $($p.ExitCode)" }
+            catch { $tried += "try $try threw: $($_.Exception.Message)" }
+            for ($i = 0; $i -lt 45; $i++) {
+              Start-Sleep -Seconds 2
+              $app = (Get-ChildItem 'C:\CK' -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1).FullName
+              if ($app) { break }
+            }
+            if (-not $app) { Start-Sleep -Seconds 5 }
+          }
+          if (-not $app) { Write-Host ('::error title=INSTALL::no counter exe in C:\CK :: ' + ($tried -join ' | ')); exit 1 }
+          "CK_EXE=$app" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "exe: $app ($($tried -join ', '))"
+      - name: Add a test printer on a file port
+        shell: pwsh
+        run: |
+          Start-Service Spooler -ErrorAction SilentlyContinue
+          $out = "$env:RUNNER_TEMP\ck-out.prn"
+          New-Item -ItemType File -Path $out -Force | Out-Null
+          Add-PrinterPort -Name $out -ErrorAction Stop
+          $drv = (Get-PrinterDriver | Where-Object { $_.Name -like '*Generic*Text*' } | Select-Object -First 1).Name
+          if (-not $drv) { $drv = 'Microsoft Print To PDF' }
+          Add-Printer -Name CKTest -DriverName $drv -PortName $out -ErrorAction Stop
+          rundll32 printui.dll,PrintUIEntry /y /n "CKTest"
+          "CK_PRINT_FILE=$out" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "driver: $drv"
+      - name: Run the latency and receipt test
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-profile
+          # The test printer is a PDF driver, which never lets a RAW job reach its port, so
+          # the shell keeps the exact bytes it hands the spooler and the test reads the slip
+          # back from those. Test hook only: unset in the shop.
+          CK_RAW_DUMP: ${{ runner.temp }}\ck-raw.bin
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+          node lan-test16.mjs
+      - name: Gate the release on the numbers
+        shell: pwsh
+        run: |
+          $r = Get-Content lan-report.json -Raw | ConvertFrom-Json
+          # A test that dies still writes a report, and an empty $r.pass used to walk zero
+          # properties and pass the gate. That is how an unfinished run published 0.1.52.
+          if ($r.fatal) { throw ("the print test did not finish: " + $r.fatal) }
+          if (-not $r.pass) { throw 'the print test wrote no verdict' }
+          $want = @('offline_page_prints_raw','bill_printed_raw','kot_printed_raw','counter_bill_raw','lan_bill_raw',
+                    'bill_slip_is_the_bytes_sent','kot_slip_is_the_bytes_sent','bill_slip_has_receipt',
+                    'kot_slip_has_order','bill_slip_has_date','bill_date_is_today','bill_line_amounts_are_real',
+                    'every_warm_slip_raw','lan_print_under_400ms','lan_end_to_end_under_600ms','page_prints_under_1000ms','no_empty_slip',
+                    'missing_printer_refuses','page_told_the_print_failed','offline_helper_unavailable_prints',
+                    'page_never_receives_the_document_bridge','bridge_script_parses')
+          $bad = @()
+          foreach ($k in $want) {
+            if (-not $r.pass.PSObject.Properties[$k] -or -not $r.pass.$k) { $bad += $k }
+          }
+          Write-Host ("summary: " + ($r.summary | ConvertTo-Json -Compress))
+          if ($bad.Count -gt 0) { throw ("print gate failed: " + ($bad -join ', ')) }
+          Write-Host 'print gate passed'
+      - name: Ask the shell for a check and an install, the way Settings will
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-profile-panel
+        run: |
+          node update-panel.mjs
+      - name: Gate the Settings answers
+        shell: pwsh
+        run: |
+          if (-not (Test-Path update-panel-report.json)) { throw 'the panel test wrote no report' }
+          $r = Get-Content update-panel-report.json -Raw | ConvertFrom-Json
+          if ($r.fatal) { throw ("the panel test did not finish: " + $r.fatal) }
+          if (-not $r.pass) { throw 'the panel test wrote no verdict' }
+          $want = @('bridge_exposes_check','bridge_exposes_install','install_refuses_when_nothing_ready','check_answers','check_names_the_feed_version','check_refused_while_busy','check_not_refused_for_nonblocking_sheet')
+          $bad = @()
+          foreach ($k in $want) { if (-not $r.pass.PSObject.Properties[$k] -or -not $r.pass.$k) { $bad += $k } }
+          Write-Host ("panel: " + ($r.summary | ConvertTo-Json -Compress -Depth 6))
+          Write-Host ('::error title=PANELNUMBERS::' + ($r.summary | ConvertTo-Json -Compress -Depth 6))
+          if ($bad.Count -gt 0) { throw ("update panel gate failed: " + ($bad -join ', ')) }
+          Write-Host 'Settings can ask for a check and for an install'
+      - name: Print file size at the end
+        if: always()
+        shell: pwsh
+        run: |
+          $f = "$env:RUNNER_TEMP\ck-out.prn"
+          if (Test-Path $f) { Write-Host "print file bytes: $((Get-Item $f).Length)" } else { Write-Host 'no print file' }
+
+  # The way it failed, run again: 0.1.22 installed, then this build over the top, then the window
+  # read the way the shop reads it - the live site, the number the site is serving, the orders on
+  # the board - and the icon compared with the one he is running today.
+  liveproof:
+    needs: build-new
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-new
+          path: dist-new
+      - name: Playwright for the two launches
+        shell: pwsh
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+      - name: Add a test printer on a file port
+        shell: pwsh
+        run: |
+          Start-Service Spooler -ErrorAction SilentlyContinue
+          $out = "$env:RUNNER_TEMP\ck-live.prn"
+          New-Item -ItemType File -Path $out -Force | Out-Null
+          Add-PrinterPort -Name $out -ErrorAction Stop
+          $drv = (Get-PrinterDriver | Where-Object { $_.Name -like '*Generic*Text*' } | Select-Object -First 1).Name
+          if (-not $drv) { $drv = 'Microsoft Print To PDF' }
+          Add-Printer -Name CKTest -DriverName $drv -PortName $out -ErrorAction Stop
+          rundll32 printui.dll,PrintUIEntry /y /n "CKTest"
+          "CK_PRINT_FILE=$out" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "driver: $drv"
+      - name: Install the build he is running today (0.1.21)
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $err = @()
+          $oldOk = $false
+          for ($try = 1; $try -le 3 -and -not $oldOk; $try++) {
+            try {
+              Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/kamssofficial/chai-katha-counter/releases/download/v0.1.21/Chai-Katha-Counter-Setup-0.1.21.exe' -OutFile old.exe -ErrorAction Stop
+            } catch { $err += "download try $try threw: $($_.Exception.Message)" }
+            $sz = 0
+            if (Test-Path old.exe) { $sz = (Get-Item old.exe).Length }
+            Write-Host "old.exe $sz bytes on try $try"
+            if ($sz -lt 50000000) { $err += "old.exe only $sz bytes on try $try"; Remove-Item old.exe -ErrorAction SilentlyContinue; Start-Sleep -Seconds 5; continue }
+            try {
+              $p = Start-Process -FilePath (Resolve-Path old.exe).Path -ArgumentList '/S' -Wait -PassThru -ErrorAction Stop
+              $err += "installer try $try exit $($p.ExitCode)"
+            } catch { $err += "installer try $try threw: $($_.Exception.Message)" }
+            for ($i = 0; $i -lt 45; $i++) {
+              Start-Sleep -Seconds 2
+              $old = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($old) { $oldOk = $true; break }
+            }
+            if (-not $oldOk) { $err += "no exe 90s after try $try"; Start-Sleep -Seconds 5 }
+          }
+          if (-not $oldOk) {
+            $seen = @(Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 10 | ForEach-Object { $_.FullName })
+            Write-Host ('::error title=LIVEPROOF::0.1.21 did not install :: ' + (($err -join ' | ')) + ' :: seen ' + (($seen -join ' | ')))
+            exit 1
+          }
+          $b = [System.Drawing.Icon]::ExtractAssociatedIcon($old.FullName).ToBitmap()
+          $ms = New-Object System.IO.MemoryStream
+          $b.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+          $sha = [System.Security.Cryptography.SHA256]::Create()
+          $oldIcon = ([BitConverter]::ToString($sha.ComputeHash($ms.ToArray())) -replace '-', '').Substring(0, 16)
+          "CK_OLD_EXE=$($old.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "CK_OLD_ICON=$oldIcon" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host ("0.1.21 at " + $old.FullName + " icon " + $oldIcon + " version " + $old.VersionInfo.ProductVersion)
+      - name: Read the build he is running today
+        shell: pwsh
+        run: |
+          $out = (& node oldprobe.mjs 2>&1 | Out-String)
+          Write-Host $out
+      - name: Install this build over it
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $setup = (Get-ChildItem dist-new -Filter '*.exe' | Select-Object -First 1).FullName
+          if (-not $setup) { Write-Host '::error title=LIVEPROOF::no installer in the artifact'; exit 1 }
+          $new = $null
+          $err = @()
+          for ($try = 1; $try -le 3 -and -not $new; $try++) {
+            try { $p2 = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru -ErrorAction Stop; $err += "try $try exit $($p2.ExitCode)" }
+            catch { $err += "try $try threw: $($_.Exception.Message)" }
+            for ($i = 0; $i -lt 45; $i++) {
+              Start-Sleep -Seconds 2
+              $new = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Chai Katha Counter.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($new) { break }
+            }
+            if (-not $new) { Start-Sleep -Seconds 5 }
+          }
+          if (-not $new) { Write-Host ('::error title=LIVEPROOF::no counter after installing this build :: ' + ($err -join ' | ')); exit 1 }
+          $b = [System.Drawing.Icon]::ExtractAssociatedIcon($new.FullName).ToBitmap()
+          $ms = New-Object System.IO.MemoryStream
+          $b.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+          $sha = [System.Security.Cryptography.SHA256]::Create()
+          $newIcon = ([BitConverter]::ToString($sha.ComputeHash($ms.ToArray())) -replace '-', '').Substring(0, 16)
+          $u = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*Chai*' })
+          $lnks = @(Get-ChildItem "$env:USERPROFILE\Desktop" -Filter *.lnk -ErrorAction SilentlyContinue) + @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*Chai*' })
+          $summary = [ordered]@{ oldVersion = '0.1.21'; oldIcon = $env:CK_OLD_ICON; newIcon = $newIcon; sameIcon = ($env:CK_OLD_ICON -eq $newIcon); version = $new.VersionInfo.ProductVersion; uninstallEntries = $u.Count; shortcuts = $lnks.Count; exe = $new.FullName }
+          "CK_EXE=$($new.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host ($summary | ConvertTo-Json -Compress)
+          Write-Host ('::error title=ICON::' + ($summary | ConvertTo-Json -Compress))
+      - name: Read the window the way the shop reads it, and print a bill from the live page
+        env:
+          # The slip the shell built for the live page's own print request, kept so the test can
+          # read it back: a RAW job never reaches the port of a v4 PDF driver. Test hook only.
+          CK_RAW_DUMP: ${{ runner.temp }}\ck-live-raw.bin
+        shell: pwsh
+        run: |
+          $out = (& node verify-live.mjs 2>&1 | Out-String)
+          Write-Host $out
+      - name: The shell's own log
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($p in @("$env:APPDATA\chai-katha-counter\ck-diagnostic.log", "$env:APPDATA\Chai Katha Counter\ck-diagnostic.log")) {
+            if (Test-Path $p) {
+              $t = (Get-Content $p -Tail 40 | Out-String)
+              Write-Host "--- $p ---"
+              Write-Host $t
+              Write-Host ('::error title=SHELLLOG::' + ($t -replace "`r?`n", ' | '))
+            }
+          }
+      - name: Gate the release on the live page and the board
+        shell: pwsh
+        run: |
+          $r = Get-Content live-report.json -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+          if (-not $r) { throw 'the live page test wrote no report' }
+          if ($r.fatal) { throw ("the live page test did not finish: " + $r.fatal) }
+          if (-not $r.pass) { throw 'the live page test wrote no verdict' }
+          $want = @('pageIsTheLiveSite','pageServedByTheSite','tablesOnTheBoard','signedIn','updateBridge','live_page_print_override','busyReportArrives','live_page_prints_raw','live_helper_unavailable_prints')
+          $bad = @()
+          foreach ($k in $want) { if (-not $r.pass.checks.PSObject.Properties[$k] -or -not $r.pass.checks.$k) { $bad += $k } }
+          Write-Host ("page: " + ($r.page | ConvertTo-Json -Compress -Depth 5))
+          if ($bad.Count -gt 0) { throw ("live page gate failed: " + ($bad -join ', ')) }
+          Write-Host 'the counter renders the live site with the orders on it, and the page can reach the shell'
+
+  # The startup change has two halves and nothing had proven either: the packaged page boots
+  # with no internet, and the live copy is refreshed over it only while the counter is idle.
+  # This job drives the shipped refresh path against a local feed built from the packaged page
+  # itself, and requires the version the counter reports to change - or, with a bill open, to
+  # stay put until the bill is closed. Two of its four cells are negative proofs, because a
+  # check that cannot fail is decoration.
+  startuprefresh:
+    needs: build-new
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-new
+          path: dist
+      - name: Install the candidate counter
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1).FullName
+          if (-not $setup) { throw 'no installer in the artifact' }
+          $app = $null
+          $tried = @()
+          for ($try = 1; $try -le 3 -and -not $app; $try++) {
+            try { $p = Start-Process -FilePath $setup -ArgumentList '/S','/D=C:\CKR' -Wait -PassThru -ErrorAction Stop; $tried += "try $try exit $($p.ExitCode)" }
+            catch { $tried += "try $try threw: $($_.Exception.Message)" }
+            for ($i = 0; $i -lt 45; $i++) {
+              Start-Sleep -Seconds 2
+              $app = (Get-ChildItem 'C:\CKR' -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1).FullName
+              if ($app) { break }
+            }
+            if (-not $app) { Start-Sleep -Seconds 5 }
+          }
+          if (-not $app) { Write-Host ('::error title=INSTALL::no counter exe in C:\CKR :: ' + ($tried -join ' | ')); exit 1 }
+          "CK_EXE=$app" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "exe: $app ($($tried -join ', '))"
+      - name: Playwright for the four launches
+        shell: pwsh
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+      - name: Run the startup refresh test
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-startup
+        run: node startup-refresh-test.mjs
+      - name: Gate the release on the startup numbers
+        if: always()
+        shell: pwsh
+        run: |
+          if (-not (Test-Path startup-refresh-report.json)) { throw 'the startup test wrote no report' }
+          $r = Get-Content startup-refresh-report.json -Raw | ConvertFrom-Json
+          if ($r.fatal) { throw ("the startup test did not finish: " + $r.fatal) }
+          if (-not $r.pass) { throw 'the startup test wrote no verdict' }
+          $want = @('startup_refresh_happens_when_idle','refresh_waits_for_an_open_bill',
+                    'zero_threshold_still_refuses_with_bill_open','equal_version_does_not_refresh',
+                    'activation_aborts_when_a_bill_opens','activation_keeps_the_bill_intact',
+                    'activation_retries_on_the_next_idle_window')
+          $bad = @()
+          foreach ($k in $want) { if (-not $r.pass.PSObject.Properties[$k] -or -not $r.pass.$k) { $bad += $k } }
+          Write-Host ("startup: " + ($r.summary | ConvertTo-Json -Compress -Depth 5))
+          if ($bad.Count -gt 0) { throw ("startup gate failed: " + ($bad -join ', ')) }
+          Write-Host 'the shell refreshes to the live copy when idle and never while a bill is open'
+
+  # Nothing reaches the shop until the update round trip, the printing gate and the
+  # live page on an upgraded counter have all passed in this same run.
+  publish:
+    needs: [updater, lan, liveproof, startuprefresh]
+    # Nothing publishes by itself any more: the release moment is a person's decision, and
+    # the build goes out together with the page and the app. A push builds and proves only.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == 'yes' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-new
+          path: dist
+      - name: Publish the tested build to the feed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          ls -l dist
+          V=$(grep '^version:' dist/latest.yml | awk '{print $2}')
+          echo "publishing version $V"
+          TAG="v$V"
+          if gh release view "$TAG" --repo kamssofficial/chai-katha-counter >/dev/null 2>&1; then
+            echo "v$V is already published; leaving the released file alone rather than replacing a build the shop may already have"
+            echo "PUBLISHED=0" >> "$GITHUB_ENV"
+          else
+            echo "PUBLISHED=1" >> "$GITHUB_ENV"
+            gh release create "$TAG" --repo kamssofficial/chai-katha-counter --title "Chai Katha Counter $V" --notes "Built and tested on a Windows runner before this release was published: update round trip, printing gate, offline print, and the idle live-page refresh (refreshes only while the counter is idle, never with a bill open). CK_LIVE_BASE is a test-only seam the gate sets to a local feed; it is unset in the shop and the refresh reads the real site, which the shell records in ck-diagnostic.log at every start." --draft --latest dist/*
+            gh release upload "$TAG" --repo kamssofficial/chai-katha-counter dist/* --clobber
+            gh release edit "$TAG" --repo kamssofficial/chai-katha-counter --draft=false --latest
+          fi
+          gh release view "$TAG" --repo kamssofficial/chai-katha-counter --json tagName,isDraft,assets --jq '.tagName + " draft=" + (.isDraft|tostring) + " " + ([.assets[].name]|join(","))'
+          echo "feed now serves $TAG"
+      - name: Verify the feed serves the file it names
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          V=$(grep '^version:' dist/latest.yml | awk '{print $2}')
+          URL=$(awk '/- url:/{print $3; exit}' dist/latest.yml)
+          WANT=$(awk '/sha512:/{print $2; exit}' dist/latest.yml)
+          echo "built version $V names $URL"
+          # Check what a counter checks: the latest release's own latest.yml, then the file it
+          # names, both through the public download URLs with no token. The earlier version of
+          # this step looked for the url line with two leading spaces, found nothing, and failed
+          # a release that was already correct.
+          # The feed must serve this build's version, and the file the feed names must match the
+          # hash the feed names. When this run created the release, the hash must also be the one
+          # this build produced. A rebuild of an already-published version is not byte-identical,
+          # so comparing a rebuild's hash to a release published earlier would fail a feed that is
+          # perfectly good - which is exactly what happened to 0.1.53's second run.
+          ok=0
+          for i in $(seq 1 12); do
+            if curl -sfL -o /tmp/feed.yml "https://github.com/kamssofficial/chai-katha-counter/releases/latest/download/latest.yml?cb=$RANDOM"; then
+              FV=$(grep '^version:' /tmp/feed.yml | awk '{print $2}')
+              FW=$(awk '/sha512:/{print $2; exit}' /tmp/feed.yml)
+              FU=$(awk '/- url:/{print $3; exit}' /tmp/feed.yml)
+              if [ "$FV" = "$V" ] && [ -n "$FW" ] && [ -n "$FU" ]; then ok=1; break; fi
+              echo "attempt $i: the feed still serves version ${FV:-none}, not $V"
+            else
+              echo "attempt $i: the feed's latest.yml did not load yet"
+            fi
+            sleep 10
+          done
+          if [ "$ok" != "1" ]; then echo "::error title=FEEDSTALE::the feed does not serve version $V"; exit 1; fi
+          echo "feed serves version $FV, naming $FU, sha512 $FW"
+          if [ "${PUBLISHED:-0}" = "1" ] && [ "$FW" != "$WANT" ]; then
+            echo "::error title=FEEDHASH::the feed names a hash that is not the build this run published"; exit 1
+          fi
+          URL="$FU"
+          rm -rf /tmp/dl && mkdir -p /tmp/dl
+          ASSET="https://github.com/kamssofficial/chai-katha-counter/releases/latest/download/$URL"
+          for i in $(seq 1 6); do
+            if curl -sfL -o "/tmp/dl/$URL" "$ASSET"; then break; fi
+            echo "attempt $i could not download $ASSET yet"; sleep 10
+          done
+          if [ ! -s "/tmp/dl/$URL" ]; then echo "::error title=FEEDMISSING::the feed names a file that does not download"; exit 1; fi
+          GOT=$(openssl dgst -sha512 -binary "/tmp/dl/$URL" | base64 -w0)
+          echo "feed says $FW"
+          echo "file is   $GOT"
+          if [ "$FW" != "$GOT" ]; then echo "::error title=FEEDMISMATCH::the file the feed serves does not match the hash it names"; exit 1; fi
+          echo "feed verified: version $V, $URL, the file matches the hash the feed names"
+          echo "feed verified: the named file exists and matches its sha512"
