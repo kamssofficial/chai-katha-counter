@@ -517,7 +517,9 @@ jobs:
           $want = @('startup_refresh_happens_when_idle','refresh_waits_for_an_open_bill',
                     'zero_threshold_still_refuses_with_bill_open','equal_version_does_not_refresh',
                     'activation_aborts_when_a_bill_opens','activation_keeps_the_bill_intact',
-                    'activation_retries_on_the_next_idle_window')
+                    'activation_retries_on_the_next_idle_window',
+                    'prune_keeps_the_newest_three','cold_start_serves_the_refreshed_page',
+                    'partial_stage_is_not_served','locked_directory_does_not_stop_activation')
           $bad = @()
           foreach ($k in $want) { if (-not $r.pass.PSObject.Properties[$k] -or -not $r.pass.$k) { $bad += $k } }
           Write-Host ("startup: " + ($r.summary | ConvertTo-Json -Compress -Depth 5))
