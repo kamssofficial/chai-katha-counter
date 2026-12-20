@@ -127,6 +127,16 @@ jobs:
           Get-ChildItem dist | Select-Object Name,Length | Format-Table | Out-String | Write-Host
           if (-not (Test-Path dist/latest.yml)) { throw 'latest.yml was not produced by the build' }
           Get-Content dist/latest.yml | Write-Host
+      - name: Record the installer the shop will run
+        shell: pwsh
+        run: |
+          # The file he downloads and double-clicks, named and hashed by the build itself, so the
+          # hash he is given comes from the build and not from a later copy of it.
+          $setup = Get-ChildItem dist -Filter '*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $setup) { throw 'no installer in dist' }
+          $h = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
+          Write-Host "installer $($setup.Name) $($setup.Length) bytes sha256 $h"
+          Write-Host ('::notice title=INSTALLER::name=' + $setup.Name + ' bytes=' + $setup.Length + ' sha256=' + $h)
       - uses: actions/upload-artifact@v4
         with:
           name: dist-new
@@ -587,6 +597,17 @@ jobs:
           $out = (& node feed-click.mjs 2>&1 | Out-String)
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { Write-Host "feed-click.mjs exited $LASTEXITCODE" }
+
+      - name: Tap a table on the live host
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-livetap
+          CK_RAW_DUMP: ${{ runner.temp }}\ck-livetap-raw.bin
+        run: |
+          # The page the counter loads over the network is a different file from the packaged one.
+          # This opens the live host in the installed build and clicks a table card.
+          node live-tap.mjs
+          if ($LASTEXITCODE -ne 0) { throw "the live host did not take the tap (exit $LASTEXITCODE)" }
       - name: Gate the release on the packaged page taking a tap
         if: always()
         shell: pwsh
