@@ -73,17 +73,27 @@ const hold = (ms) => sleep(ms);
 
 // ---- geometry: the page's own coordinates plus the window's client origin, times the scale
 // that calibration proves works.
-let app = null, page = null, G = { x: 0, y: 0 }, SCALE = 1, HWND = 0;
-const geom = async () => {
-  const g = await app.evaluate(({ BrowserWindow }) => {
-    const w = BrowserWindow.getAllWindows()[0];
-    let hwnd = 0;
-    try { const b = w.getNativeWindowHandle(); hwnd = b.length >= 8 ? Number(b.readBigUInt64LE(0)) : b.readUInt32LE(0); } catch (e) {}
-    return { c: w.getContentBounds(), b: w.getBounds(), hwnd: hwnd, vis: w.isVisible(), foc: w.isFocused(), top: w.isAlwaysOnTop(), min: w.isMinimized() };
-  });
-  G = { x: g.c.x, y: g.c.y };
-  HWND = g.hwnd || 0;
-  return g;
+let app = null, page = null, G = { x: 0, y: 0 }, SCALE = 1, HWND = 0, WINS = '';
+// Electron's own bounds disagreed with Windows about where the window was, so the window is found
+// and measured through Windows itself: enumerate the visible windows, take the counter by title,
+// maximize it, and ask for the screen position of its client area's top-left corner. That corner
+// plus a page coordinate is where the pointer has to go.
+const findWindow = async () => {
+  const raw = await cmd({ op: 'wins' });
+  WINS = String(raw).slice(0, 1200);
+  const parts = String(raw).replace(/^ok\s*/, '').split(';;').map((x) => x.trim()).filter(Boolean);
+  const parsed = parts.map((p) => { const f = p.split('|'); return { hwnd: Number(f[0] || 0), title: f[1] || '', cls: f[2] || '', rect: f[3] || '' }; });
+  const byTitle = parsed.filter((w) => /chai\s*katha/i.test(w.title));
+  const pick = byTitle[0] || parsed.filter((w) => /chrome|electron/i.test(w.cls))[0] || null;
+  if (pick) HWND = pick.hwnd;
+  return { windows: parsed, picked: pick };
+};
+const setOrigin = async () => {
+  const r = await cmd({ op: 'client', hwnd: HWND });
+  const m = String(r).match(/^ok\s+(-?\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)/);
+  if (!m) return { raw: r };
+  G = { x: Number(m[1]), y: Number(m[2]) };
+  return { origin: G, client: { w: Number(m[3]), h: Number(m[4]) } };
 };
 const bringToFront = async () => {
   const g = await app.evaluate(({ BrowserWindow }) => {
@@ -92,7 +102,8 @@ const bringToFront = async () => {
     w.show(); w.moveTop(); w.focus();
     return { top: w.isAlwaysOnTop(), foc: w.isFocused(), vis: w.isVisible() };
   }).catch((e) => ({ err: String(e && e.message) }));
-  await hold(600);
+  if (HWND) { await cmd({ op: 'maximize', hwnd: HWND }); await hold(700); }
+  await hold(400);
   if (HWND) await cmd({ op: 'focus', hwnd: HWND });
   return g;
 };
@@ -105,6 +116,7 @@ const state = () => page.evaluate(() => {
       ref: (typeof S !== 'undefined' && S && S.orderRef) || '',
       cart: (typeof S !== 'undefined' && S && S.cart) ? Object.keys(S.cart).length : -1,
       items: (typeof S !== 'undefined' && S && S.menu) ? S.menu.length : -1,
+      orders: (typeof S !== 'undefined' && S && S.orders) ? S.orders.length : -1,
       tables: document.querySelectorAll('.grid.tables button').length,
     };
   } catch (e) { return { err: String((e && e.message) || e) }; }
@@ -175,11 +187,23 @@ const resetHome = async () => {
 };
 const calibrate = async () => {
   const dpr = await page.evaluate(() => window.devicePixelRatio || 1).catch(() => 1);
-  const probe = { dpr: dpr, geom: await geom(), front: await bringToFront(), hwnd: HWND };
+  const probe = { dpr: dpr };
+  probe.winsBefore = (await findWindow()).windows;
+  probe.electron = await app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0];
+    return { c: w.getContentBounds(), b: w.getBounds(), n: BrowserWindow.getAllWindows().length };
+  }).catch((e) => ({ err: String(e && e.message) }));
+  probe.front = await bringToFront();
+  const after = await findWindow();
+  probe.winsAfter = after.windows;
+  probe.picked = after.picked;
+  probe.client = await setOrigin();
   probe.wrect = HWND ? await cmd({ op: 'wrect', hwnd: HWND }) : 'no hwnd';
-  // Does the app itself respond to a click on D1? This separates "the app ignores clicks" from
-  // "the pointer is not reaching the app". Playwright clicks inside the page; the OS click does not.
-  const domClick = await (async () => {
+  probe.pageBox = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight })).catch(() => null);
+
+  // Does the app respond to a click inside the page at all? Playwright clicks the DOM; the OS
+  // pointer does not. If this opens the table and the pointer does not, the pointer is the problem.
+  probe.domClick = await (async () => {
     try {
       await page.click('.grid.tables button');
       await hold(1500);
@@ -188,17 +212,20 @@ const calibrate = async () => {
       return st;
     } catch (e) { return 'control click failed ' + String((e && e.message) || e); }
   })();
-  probe.domClick = domClick;
-  const cands = [];
-  for (const s of [1, dpr, 1.25, 1.5, 1 / dpr, 2, 1 / 1.25, 0.8]) {
-    const v = Math.round(s * 10000) / 10000;
-    if (v > 0.4 && v < 3.1 && !cands.includes(v)) cands.push(v);
+
+  const win32Origin = { x: G.x, y: G.y };
+  const elecOrigin = probe.electron && probe.electron.c ? { x: probe.electron.c.x, y: probe.electron.c.y } : null;
+  const cands = [{ name: 'win32-client', origin: win32Origin, scale: 1 }];
+  if (elecOrigin && (elecOrigin.x !== win32Origin.x || elecOrigin.y !== win32Origin.y)) cands.push({ name: 'electron-content', origin: elecOrigin, scale: 1 });
+  for (const sc of [dpr, 1.25, 1.5]) {
+    if (sc !== 1) cands.push({ name: 'win32-client@' + sc, origin: win32Origin, scale: sc });
   }
   const tried = [];
-  for (const s of cands) {
-    SCALE = s;
+  for (const c of cands) {
+    G = { x: c.origin.x, y: c.origin.y };
+    SCALE = c.scale;
     const r = await rectOf(/^D1$/i, '.grid.tables button, button');
-    if (!r) { tried.push(s + ': no D1'); continue; }
+    if (!r) { tried.push(c.name + ': no D1 on screen'); continue; }
     const p = toScreen(r);
     await moveTo(p.x, p.y, 400);
     const at = await cmd({ op: 'pos' });
@@ -206,8 +233,12 @@ const calibrate = async () => {
     await clickAt(p.x, p.y, 100);
     await hold(1600);
     const st = await state();
-    tried.push(s + ': target ' + p.x + ',' + p.y + ' cursor ' + at + ' -> ' + JSON.stringify(st));
-    if (st && st.view === 'order') { await resetHome(); return { scale: s, probe: probe, tried: tried }; }
+    tried.push(c.name + ': target ' + p.x + ',' + p.y + ' cursor ' + at + ' -> ' + JSON.stringify(st));
+    if (st && st.view === 'order') {
+      out.chosen = c.name;
+      await resetHome();
+      return { scale: SCALE, origin: G, name: c.name, probe: probe, tried: tried };
+    }
     await resetHome();
   }
   return { scale: null, probe: probe, tried: tried };
@@ -249,7 +280,8 @@ try {
   await sleep(14000);
   await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.maximize(); w.focus(); });
   await sleep(2000);
-  await geom();
+  out.window = await findWindow();
+  out.origin = await setOrigin();
 
   out.fixtureSource = DEMO.source || '';
   await sleep(12000);
@@ -270,8 +302,12 @@ try {
       if (window.__ckFixtureGuard) clearInterval(window.__ckFixtureGuard);
       window.__ckFixtureGuard = setInterval(() => {
         try {
-          if (!S.menu || !S.menu.length) { S.menu = demo.menu.slice(); if (typeof render === 'function') render(); }
-          if (!S.settings || !S.settings.shopName) { S.settings = Object.assign({}, S.settings || {}, demo.settings); if (typeof render === 'function') render(); }
+          let changed = false;
+          if (!S.menu || S.menu.length !== demo.menu.length) { S.menu = demo.menu.slice(); changed = true; }
+          if (!S.settings || !S.settings.shopName) { S.settings = Object.assign({}, S.settings || {}, demo.settings); changed = true; }
+          // His real orders must never reach the screen: if a sync ever delivers them, drop them.
+          if (S.orders && S.orders.length) { S.orders = []; changed = true; }
+          if (changed && typeof render === 'function') render();
         } catch (e) {}
       }, 700);
     } catch (e) {}
@@ -281,6 +317,14 @@ try {
   out.preflight = await state();
   if (!out.preflight || !out.preflight.tables || !out.preflight.items) {
     emit(new Error('the board did not draw, so nothing was recorded: ' + JSON.stringify(out.preflight)));
+    process.exit(0);
+  }
+  // Isolation is a gate, not a hope: the board must be showing the fixture and no orders at all.
+  await hold(2500);
+  out.isolation = await state();
+  if (!out.isolation || out.isolation.orders !== 0 || out.isolation.items !== 32) {
+    out.preflightPng = await snap('preflight.png');
+    emit(new Error('the demo shop is not isolated, so nothing was recorded: ' + JSON.stringify(out.isolation)));
     process.exit(0);
   }
   out.helper = await helperAlive();
@@ -293,6 +337,7 @@ try {
     process.exit(0);
   }
   await bringToFront();
+  out.originFinal = await setOrigin();
   out.preflightPng = await snap('preflight.png');
   await hold(800);
 

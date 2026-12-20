@@ -16,6 +16,13 @@ public class CKInput {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
   public const uint LEFTDOWN = 0x0002, LEFTUP = 0x0004, WHEEL = 0x0800;
 }
 "@
@@ -73,6 +80,48 @@ while ($true) {
         [void][CKInput]::GetWindowRect($h, [ref]$r)
         $fg = [CKInput]::GetForegroundWindow()
         Write-Output ('ok ' + $id + ' ' + $r.Left + ' ' + $r.Top + ' ' + $r.Right + ' ' + $r.Bottom + ' fg=' + $fg.ToInt64())
+        continue
+      }
+      'wins' {
+        $res = New-Object System.Collections.ArrayList
+        $cb = [CKInput+EnumProc]{
+          param($h, $l)
+          try {
+            if ([CKInput]::IsWindowVisible($h)) {
+              $sb = New-Object System.Text.StringBuilder 256
+              [void][CKInput]::GetWindowText($h, $sb, 256)
+              $t = $sb.ToString()
+              if ($t) {
+                $cn = New-Object System.Text.StringBuilder 128
+                [void][CKInput]::GetClassName($h, $cn, 128)
+                $r = New-Object CKInput+RECT
+                [void][CKInput]::GetWindowRect($h, [ref]$r)
+                [void]$res.Add(($h.ToInt64()).ToString() + '|' + $t.Substring(0, [Math]::Min(36, $t.Length)) + '|' + $cn.ToString() + '|' + $r.Left + ',' + $r.Top + ',' + $r.Right + ',' + $r.Bottom)
+              }
+            }
+          } catch {}
+          return $true
+        }
+        [void][CKInput]::EnumWindows($cb, [IntPtr]::Zero)
+        Write-Output ('ok ' + $id + ' ' + (($res | Select-Object -First 12) -join ' ;; '))
+        continue
+      }
+      'client' {
+        $h = [IntPtr][long]$c.hwnd
+        $p = New-Object CKInput+POINT
+        $p.X = 0; $p.Y = 0
+        [void][CKInput]::ClientToScreen($h, [ref]$p)
+        $r = New-Object CKInput+RECT
+        [void][CKInput]::GetClientRect($h, [ref]$r)
+        Write-Output ('ok ' + $id + ' ' + $p.X + ' ' + $p.Y + ' ' + $r.Right + ' ' + $r.Bottom)
+        continue
+      }
+      'maximize' {
+        $h = [IntPtr][long]$c.hwnd
+        [void][CKInput]::ShowWindow($h, 3)
+        [void][CKInput]::SetForegroundWindow($h)
+        Start-Sleep -Milliseconds 400
+        Write-Output ('ok ' + $id)
         continue
       }
       'sleep' { Start-Sleep -Milliseconds ([int]$c.ms) }
