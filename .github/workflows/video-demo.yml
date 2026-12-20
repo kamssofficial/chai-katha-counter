@@ -78,6 +78,7 @@ jobs:
           path: |
             walkthrough.mp4
             walkthrough.json
+            preflight.png
 
       - name: Publish the recording to a temporary release
         if: always()
