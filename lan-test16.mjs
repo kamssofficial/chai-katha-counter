@@ -14,7 +14,7 @@
 import { _electron as electron } from 'playwright';
 import fs from 'fs';
 import path from 'path';
-import { requireShopCutoff, installShopCutoff } from './shop-cutoff.mjs';
+import { requireShopCutoff, installShopCutoff, startShopCutoffProxy } from './shop-cutoff.mjs';
 requireShopCutoff();
 
 const EXE = process.env.CK_EXE;
@@ -87,7 +87,16 @@ const launch = async (name, extraEnv, opts) => {
   const args = [`--user-data-dir=${profile}`, '--no-sandbox'];
   // Every launch is offline unless a caller asks for the network: the shop's counter has to work
   // with none, and the only reason to leave it up is to compare the two states in one run.
-  if (!(opts && opts.online)) args.splice(1, 0, '--proxy-server=127.0.0.1:9');
+  if (!(opts && opts.online)) { args.splice(1, 0, '--proxy-server=127.0.0.1:9'); }
+  else {
+    // Online means the shop's database must be refused outside the app, or this launch does not
+    // happen at all.
+    const cut = await startShopCutoffProxy();
+    out.proxyPort = cut.port;
+    args.splice(1, 0, '--proxy-server=127.0.0.1:' + cut.port);
+    if (!out.closeProxy) out.closeProxy = () => cut.close();
+    out.proxyState = cut.state;
+  }
   const app = await electron.launch({
     executablePath: EXE,
     args: args,
