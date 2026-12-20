@@ -140,6 +140,9 @@ jobs:
         env:
           CK_PROFILE: ${{ runner.temp }}\off-profile
           CK_RAW_DUMP: ${{ runner.temp }}\off-raw.bin
+          # The receipt document the shell hands the printer, kept on disk: a file-port driver
+          # cannot render the slip, so the slip is read back from what was printed.
+          CK_PRINT_HTML: printdoc.html
         run: |
           npm init -y | Out-Null
           npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
@@ -151,6 +154,7 @@ jobs:
           name: offline-evidence
           path: |
             offline-report.json
+            printdoc.html
             shots/**
       - name: Gate on the evidence
         shell: pwsh
@@ -172,6 +176,6 @@ jobs:
           gh release view offline-latest *> $null
           if ($LASTEXITCODE -ne 0) { gh release create offline-latest --title 'Chai Katha Counter Offline (separate install)' --notes 'Separate offline install. Tested with the network cut.' --prerelease }
           foreach ($f in @(Get-ChildItem dist -Filter *.exe -ErrorAction SilentlyContinue)) { gh release upload offline-latest $f.FullName --clobber }
-          foreach ($f in @('offline-report.json')) { if (Test-Path $f) { gh release upload offline-latest $f --clobber } }
+          foreach ($f in @('offline-report.json','printdoc.html')) { if (Test-Path $f) { gh release upload offline-latest $f --clobber } }
           foreach ($f in @(Get-ChildItem shots -File -ErrorAction SilentlyContinue)) { gh release upload offline-latest $f.FullName --clobber }
           Write-Host 'published'
