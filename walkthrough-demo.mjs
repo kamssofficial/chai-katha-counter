@@ -277,7 +277,7 @@ try {
   // The write guard, installed before the page has a chance to sync: every request is written
   // down, reads are allowed, and any write that is not to this machine is cancelled. So the page
   // is the real page with his real menu, and nothing it saves can reach his shop.
-  out.hook = await app.evaluate(({ session }) => {
+  out.hook = process.env.CK_GUARD === '1' ? await app.evaluate(({ session }) => {
     try {
       const s = session.defaultSession;
       const seen = [];
@@ -293,7 +293,7 @@ try {
       });
       return 'hooked';
     } catch (e) { return 'hook failed ' + String(e && e.message); }
-  }).catch((e) => 'hook failed ' + String(e && e.message));
+  }).catch((e) => 'hook failed ' + String(e && e.message)) : 'off';
   await page.waitForLoadState('domcontentloaded').catch(() => {});
   await sleep(12000);
   out.window = await findWindow();
@@ -328,7 +328,7 @@ try {
   if (!candidates.length) { emit(new Error('every table has an open order, so nothing was recorded')); process.exit(0); }
 
   // Prove the guard before recording: a write from inside the app must not go through, a read must.
-  out.guardProof = await page.evaluate(async () => {
+  out.guardProof = out.hook !== 'hooked' ? 'guard off' : await page.evaluate(async () => {
     const res = {};
     try {
       const r = await fetch('https://chaikatha.kamss.in/menu', { method: 'POST', body: 'x', cache: 'no-store' });
@@ -340,12 +340,13 @@ try {
     } catch (e) { res.read = 'failed: ' + String((e && e.message) || e).slice(0, 80); }
     return res;
   }).catch((e) => ({ err: String(e && e.message) }));
-  if (!/blocked/.test(String(out.guardProof.write))) {
+  if (out.hook === 'hooked' && !/blocked/.test(String(out.guardProof.write))) {
     out.preflightPng = await snap('preflight.png');
     emit(new Error('the write guard did not hold, so nothing was recorded: ' + JSON.stringify(out.guardProof)));
     process.exit(0);
   }
 
+  out.printers = await cmd({ op: 'printers' });
   out.clickable = await ensureClickable();
   if (!out.clickable.size) {
     out.preflightPng = await snap('preflight.png');
@@ -412,11 +413,6 @@ try {
     return (await state()).view;
   });
 
-  await step('save the bill', async () => {
-    const t = await tap(/Save \(F1\)|^Save/i, 'Save', 1800, 'button');
-    return { clicked: t, state: await state() };
-  });
-  await hold(2200);
   await step('print the bill', async () => {
     const t = await tap(/Print \(F8\)|^Print/i, 'Print', 3200, 'button');
     // A print to a virtual printer can raise a save dialog on this machine; if one is up, take

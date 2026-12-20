@@ -144,6 +144,13 @@ while ($true) {
         Write-Output ('ok ' + $id + ' ' + $o.Substring(0, [Math]::Min(160, $o.Length)))
         continue
       }
+      'printers' {
+        $names = @()
+        try { $names = (Get-Printer -ErrorAction Stop | ForEach-Object { $_.Name + '/' + $_.DriverName + '/' + $_.PortName }) } catch { $names = @('none: ' + $_.Exception.Message) }
+        $s2 = ($names -join ' ; ')
+        Write-Output ('ok ' + $id + ' ' + $s2.Substring(0, [Math]::Min(300, $s2.Length)))
+        continue
+      }
       'sleep' { Start-Sleep -Milliseconds ([int]$c.ms) }
       'quit'  { Write-Output ('ok ' + $id); exit 0 }
       default { Write-Output ('unknown ' + $id + ' ' + $c.op); continue }
