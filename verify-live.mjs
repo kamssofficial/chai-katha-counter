@@ -91,6 +91,40 @@ const docLinesFor = (id) => {
 };
 const clear = () => { try { fs.writeFileSync(PORT, ''); } catch (e) {} try { fs.writeFileSync(DUMP, ''); } catch (e) {} };
 
+// His shop's database is not a test bench. This gate prints a bill from the live page, and the
+// page writes every bill it prints to the shop's orders table - the shop code does not keep it
+// off his board, which is how eleven Rs 0 test bills appeared there. So the shop's own database
+// is cut off before anything is printed: every request to it is aborted in the renderer and the
+// page's fetch refuses it as well. What is left is the part being proven - the page, the shell,
+// the printer - with no way to reach his books.
+const SHOP_DB = /supabase\.(co|in|net)/i;
+const guard = async (page, counter) => {
+  try {
+    await page.route('**/*', (route) => {
+      const u = String((route.request() && route.request().url()) || '');
+      if (SHOP_DB.test(u)) { counter.blocked += 1; return route.abort(); }
+      return route.continue();
+    });
+  } catch (e) { counter.routeError = String((e && e.message) || e); }
+  try {
+    await page.evaluate(() => {
+      window.__ckBlockedWrites = 0;
+      const blocked = (u) => /supabase\.(co|in|net)/i.test(String(u || ''));
+      const of = window.fetch;
+      window.fetch = function (u, o) {
+        const url = String((u && u.url) || u);
+        if (blocked(url)) { window.__ckBlockedWrites += 1; return Promise.reject(new Error('the test does not write to the shop')); }
+        return of.apply(this, arguments);
+      };
+      try {
+        const ob = navigator.sendBeacon && navigator.sendBeacon.bind(navigator);
+        if (ob) navigator.sendBeacon = function (u, d) { if (blocked(u)) { window.__ckBlockedWrites += 1; return true; } return ob(u, d); };
+      } catch (e) {}
+    });
+  } catch (e) { counter.evalError = String((e && e.message) || e); }
+  return counter;
+};
+
 // Open the build the way the counter opens it, on the live site over the network.
 const launch = async (extraEnv) => {
   const env = Object.assign({}, process.env, { CK_URL: LIVE_URL }, extraEnv || {});
@@ -99,7 +133,9 @@ const launch = async (extraEnv) => {
   page.setDefaultTimeout(30000);
   await page.waitForLoadState('domcontentloaded');
   await sleep(18000);
-  return { app: app, page: page };
+  const counter = { blocked: 0 };
+  await guard(page, counter);
+  return { app: app, page: page, guard: counter };
 };
 
 // The bill the shop makes: a table, two teas, then the page's own Save and print. What the page
@@ -248,6 +284,7 @@ try {
   const live = await billFromThePage(page);
   const liveAnswer = rawAnswer(live.flow);
   const liveSpooler = spoolerWord(liveAnswer);
+  out.guardLive = Object.assign({}, one.guard, { fetchBlocked: await page.evaluate(() => window.__ckBlockedWrites || 0) });
   out.liveBill = { origin: live.flow.origin, seeded: live.flow.seeded, cart: live.flow.cart, err: live.flow.err, resp: live.flow.resp, slip: live.dump.size, paper: live.port.size, asked: (live.flow.seen && live.flow.seen.prints) || [], docs: (live.flow.seen && live.flow.seen.docs) || [], spooler: liveSpooler };
   out.rawEvidence = liveSpooler.has
     ? 'spooler verdict: took ' + liveSpooler.written + ' of ' + liveSpooler.bytes + ' bytes, job ' + (liveSpooler.printed ? 'printed' : (liveSpooler.queued ? 'still queued ' + liveSpooler.state : 'state ' + liveSpooler.state))
@@ -299,6 +336,7 @@ try {
     const p = diagPath();
     out.helperOffDiag = p ? fs.readFileSync(p, 'utf8').split(/\r?\n/).filter(function (l) { return /print|doc|slip|raw/i.test(l); }).slice(-25).map(function (l) { return l.slice(0, 220); }) : ['no diag file'];
   } catch (e) { out.helperOffDiag = ['diag unreadable: ' + String((e && e.message) || e)]; }
+  out.guardOff = Object.assign({}, two.guard, { fetchBlocked: await two.page.evaluate(() => window.__ckBlockedWrites || 0) });
   out.helperOffBill = { origin: off.flow.origin, seeded: off.flow.seeded, cart: off.flow.cart, err: off.flow.err, resp: off.flow.resp, status: off.flow.status, slip: off.dump.size, paper: off.port.size, pdf: off.port.pdf, asked: (off.flow.seen && off.flow.seen.prints) || [], docs: (off.flow.seen && off.flow.seen.docs) || [], docLines: offDocLines };
   try { await Promise.race([two.app.close(), sleep(10000)]); } catch (e) {}
 
@@ -333,6 +371,9 @@ try {
     // Paper on the port, the shell's own line that the document printed for that order id, and the
     // page's answer. The line is the shell's print result, not a generic success return.
     live_helper_unavailable_prints: off.flow.origin === LIVE_ORIGIN && !!((off.port.size > 5000) || off.port.pdf) && offDocLines.length > 0 && String(off.flow.resp || '') === 'true' && String(off.flow.status || '') === 'billed',
+    // The shop's database was asked for and refused, on both passes. A run where nothing tried to
+    // reach it would prove nothing about the guard, so the count has to be there.
+    live_shop_writes_blocked: (out.guardLive.blocked + out.guardOff.blocked) > 0,
   };
   out.pass = { all: Object.values(checks).every(Boolean), checks };
   emit(null);
