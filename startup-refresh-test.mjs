@@ -240,6 +240,25 @@ const launch = async (name, env) => {
   return { app, page, profile };
 };
 
+// The same launch, without wiping the profile: used for the cold start, where the point is that
+// the next launch finds what the last one left on disk.
+const launchKeep = async (name, env) => {
+  const profile = path.join(PROFILE_ROOT, name);
+  fs.mkdirSync(profile, { recursive: true });
+  await portFree();
+  const app = await electron.launch({
+    executablePath: EXE,
+    args: [`--user-data-dir=${profile}`, '--no-sandbox', '--proxy-server=127.0.0.1:9'],
+    env: Object.assign({}, process.env, { CK_LIVE_BASE: `http://127.0.0.1:${FEED_PORT}/` }, env || {}),
+    timeout: 120000,
+  });
+  const page = await app.firstWindow({ timeout: 120000 });
+  page.setDefaultTimeout(20000);
+  await page.waitForLoadState('domcontentloaded');
+  await page.waitForTimeout(9000);
+  return { app, page, profile };
+};
+
 const seedShop = (page) => page.evaluate(() => {
   try {
     if (typeof S === 'undefined' || !S) return 'no state';
@@ -418,6 +437,110 @@ const run = async () => {
   }, aDrive);
   report.runs.push(aRun);
   await a.app.close().catch(() => {});
+
+  // ---- run A2: the prune, the cold start it has to survive, and the copies that must not be taken.
+  const svRoot = path.join(a.profile, 'site-versions');
+  const vA = feedHighVersion;
+  const seeded = [];
+  for (let i = 1; i <= 5; i++) {
+    const v = String(Number(vA) - i);
+    const dir = path.join(svRoot, v);
+    try { fs.cpSync(path.join(svRoot, vA), dir, { recursive: true }); bump(dir, v); seeded.push(v); } catch (e) { seeded.push('err:' + v); }
+  }
+  const seededBefore = siteVersions(a.profile).filter((n) => /^\d+$/.test(n)).sort();
+  const a2Feed = String(Number(vA) + 1);
+  bump(feedHigh, Number(a2Feed));
+  const a2 = await launchKeep('idle', { CK_IDLE_SEC: String(IDLE) });
+  await waitShell();
+  await seedShop(a2.page);
+  const a2Drive = await drive(a2.app, a2.profile, a2Feed, { waitMs: TICK_WAIT });
+  await a2.page.waitForTimeout(5000);
+  const afterPrune = siteVersions(a.profile).filter((n) => /^\d+$/.test(n)).map(Number).sort((x, y) => y - x);
+  const pruneRun = {
+    name: 'prune-and-cold-start', seeded: seeded, seededBefore: seededBefore, feed: a2Feed,
+    activated: a2Drive.refreshLine || '', served: await pageVersion(a2.page),
+    dirsAfter: afterPrune.map(String),
+    pruneLog: diag(a.profile).filter((l) => /pruned old page version=/.test(l)),
+  };
+  report.runs.push(pruneRun);
+  await a2.app.close().catch(() => {});
+
+  // Cold start with the feed unreachable: the next launch must serve the refreshed page off disk.
+  feed.ready = false;
+  const cold = await launchKeep('idle', { CK_IDLE_SEC: String(IDLE) });
+  await waitShell();
+  const coldVersion = await pageVersion(cold.page);
+  const coldDiag = diag(cold.profile).filter((l) => /active packaged page version=/.test(l)).pop() || '';
+  pruneRun.coldStart = { served: coldVersion, diag: coldDiag, dirs: siteVersions(cold.profile).filter((n) => /^\d+$/.test(n)) };
+  await cold.app.close().catch(() => {});
+
+  // A staged copy that died halfway: valid version.json, no index.html. The next launch must ignore it.
+  const stageBad = path.join(svRoot, '.stage-' + (Number(a2Feed) + 500) + '-1');
+  try {
+    fs.cpSync(path.join(svRoot, a2Feed), stageBad, { recursive: true });
+    bump(stageBad, Number(a2Feed) + 500);
+    fs.rmSync(path.join(stageBad, 'index.html'), { force: true });
+  } catch (e) { pruneRun.stageErr = String((e && e.message) || e); }
+  feed.ready = true;
+  const staged = await launchKeep('idle', { CK_IDLE_SEC: String(IDLE) });
+  await waitShell();
+  const stagedVersion = await pageVersion(staged.page);
+  pruneRun.partialStage = { served: stagedVersion, dirs: siteVersions(staged.profile) };
+  await staged.app.close().catch(() => {});
+
+  // One directory the shell cannot delete: held open, then an activation that would prune it.
+  const vLock = String(Number(a2Feed) - 3);
+  const lockDir = path.join(svRoot, vLock);
+  let lockFd = null;
+  try {
+    fs.cpSync(path.join(svRoot, a2Feed), lockDir, { recursive: true });
+    bump(lockDir, Number(vLock));
+    lockFd = fs.openSync(path.join(lockDir, 'index.html'), 'r');
+  } catch (e) { pruneRun.lockErr = String((e && e.message) || e); }
+  const a3Feed = String(Number(a2Feed) + 1);
+  bump(feedHigh, Number(a3Feed));
+  const a3 = await launchKeep('idle', { CK_IDLE_SEC: String(IDLE) });
+  await waitShell();
+  await seedShop(a3.page);
+  const a3Drive = await drive(a3.app, a3.profile, a3Feed, { waitMs: TICK_WAIT });
+  await a3.page.waitForTimeout(5000);
+  const a3Version = await pageVersion(a3.page);
+  pruneRun.locked = {
+    dir: vLock, stillThere: siteVersions(a.profile).includes(vLock),
+    activated: a3Drive.refreshLine || '', served: a3Version,
+    pruneFailLine: updateLog(a.profile).filter((l) => /prune could not remove|prune skipped/.test(l)).pop() || '',
+    dirs: siteVersions(a.profile).filter((n) => /^\d+$/.test(n)),
+  };
+  await a3.app.close().catch(() => {});
+  try { if (lockFd !== null) fs.closeSync(lockFd); } catch (e) {}
+
+  // The boot scan with 5, 50 and 500 version directories, so its cost is measured rather than claimed.
+  pruneRun.bootScan = {};
+  for (const n of [5, 50, 500]) {
+    const prof = 'boot' + n;
+    const root = path.join(PROFILE_ROOT, prof, 'site-versions');
+    fs.rmSync(path.join(PROFILE_ROOT, prof), { recursive: true, force: true });
+    fs.mkdirSync(root, { recursive: true });
+    for (let i = 0; i < n; i++) {
+      const v = 1000 + i;
+      const d = path.join(root, String(v));
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, 'version.json'), JSON.stringify({ version: String(v) }));
+      fs.writeFileSync(path.join(d, 'app.js'), 'APP_VERSION="' + v + '";\n');
+      fs.writeFileSync(path.join(d, 'index.html'), '<!doctype html><meta charset="utf-8"><title>boot scan</title>');
+    }
+    const t0 = Date.now();
+    const bootApp = await launchKeep(prof, { CK_IDLE_SEC: String(IDLE) });
+    const upMs = await waitShell().then(() => Date.now() - t0).catch(() => -1);
+    const served = await pageVersion(bootApp.page).catch(() => 'unreadable');
+    pruneRun.bootScan[n] = { launchToShellMs: upMs, served: served };
+    await bootApp.app.close().catch(() => {});
+  }
+
+  report.pass.prune_keeps_the_newest_three = afterPrune.length === 3 && afterPrune.indexOf(Number(a2Feed)) === 0 && afterPrune.indexOf(Number(vA)) === 1;
+  report.pass.cold_start_serves_the_refreshed_page = coldVersion === a2Feed && /source=userData/.test(coldDiag);
+  report.pass.partial_stage_is_not_served = stagedVersion === a2Feed;
+  report.pass.locked_directory_does_not_stop_activation = a3Version === a3Feed && pruneRun.locked.stillThere === true;
 
   // ---- run B: a bill open holds the refresh, closing it releases it.
   const b = await launch('bill', { CK_IDLE_SEC: String(IDLE) });
