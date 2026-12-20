@@ -67,6 +67,35 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
   '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.ico': 'image/x-icon' };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// What the shell thinks it has, while a bill is open. A refresh under an open bill is the fault
+// that broke his counter, so when the guard does not hold the report has to name the broken link:
+// the page's own busy reason, whether the page's ckPosState call was accepted, and the shell's
+// record of the POS state that the updater's check reads.
+const busyProbe = async (app, page) => {
+  const out = { page: null, shell: null, shellAfter: null };
+  try {
+    out.page = await page.evaluate(async () => {
+      const o = {};
+      try { o.why = (typeof window.__ckBusyWhy === 'function') ? String(window.__ckBusyWhy() || '') : 'no-bridge'; } catch (e) { o.why = 'err'; }
+      try { o.ckPosState = typeof window.ckPosState; } catch (e) { o.ckPosState = 'err'; }
+      try { o.posResult = await window.ckPosState(true, o.why || 'bill'); } catch (e) { o.posErr = String((e && e.message) || e); }
+      return o;
+    });
+  } catch (e) { out.page = { err: String((e && e.message) || e) }; }
+  const readShell = async () => {
+    try {
+      return await app.evaluate(async () => {
+        try { return { pos: JSON.parse(JSON.stringify(globalThis.__ckPosBusy || null)) }; }
+        catch (e) { return { err: String((e && e.message) || e) }; }
+      });
+    } catch (e) { return { err: String((e && e.message) || e) }; }
+  };
+  out.shell = await readShell();
+  await sleep(6000);
+  out.shellAfter = await readShell();
+  return out;
+};
 const report = { startedAt: new Date().toISOString(), runs: [], pass: {}, fatal: null };
 
 const emit = (why) => {
@@ -404,12 +433,13 @@ const run = async () => {
   // Counted here, before the bill is closed: this is the number of times the shell asked the
   // feed while a bill was open. Counted after the close it would include the refresh itself.
   const bHitsWhileOpen = feed.hits - bHitsBefore;
+  const bBusyProbe = await busyProbe(b.app, b.page);
   const bClosed = await closeBill(b.page);
   const bDrive = await drive(b.app, b.profile, feedHighVersion, { waitMs: TICK_WAIT });
   await b.page.waitForTimeout(3000);
   const bRun = Object.assign({
     name: 'bill-open-then-closed', packaged: packaged, feed: feedHighVersion, thresholdSec: IDLE,
-    billOpenState: bOpen, refreshedWhileOpen: !!(bWhileOpen.line || bWhileOpenHook.line),
+    billOpenState: bOpen, busyProbe: bBusyProbe, refreshedWhileOpen: !!(bWhileOpen.line || bWhileOpenHook.line),
     whileOpenLine: bWhileOpen.line || bWhileOpenHook.line || '', hookWhileOpen: bHookOpen,
     hitsWhileOpen: bHitsWhileOpen,
     versionWhileOpen: bVersionWhileOpen, stateWhileOpen: bStateWhileOpen, billClosedState: bClosed,
@@ -431,12 +461,13 @@ const run = async () => {
   const cVersionWhileOpen = await pageVersion(c.page);
   const cStateWhileOpen = await pageState(c.page);
   const cHitsWhileOpen = feed.hits - cHitsBefore;
+  const cBusyProbe = await busyProbe(c.app, c.page);
   const cClosed = await closeBill(c.page);
   const cDrive = await drive(c.app, c.profile, feedHighVersion, { waitMs: TICK_WAIT });
   await c.page.waitForTimeout(3000);
   const cRun = Object.assign({
     name: 'zero-threshold-bill-open', packaged: packaged, feed: feedHighVersion, thresholdSec: 0,
-    billOpenState: cOpen, refreshedWhileOpen: !!(cWhileOpen.line || cWhileOpenHook.line),
+    billOpenState: cOpen, busyProbe: cBusyProbe, refreshedWhileOpen: !!(cWhileOpen.line || cWhileOpenHook.line),
     whileOpenLine: cWhileOpen.line || cWhileOpenHook.line || '', hookWhileOpen: cHookOpen,
     hitsWhileOpen: cHitsWhileOpen,
     versionWhileOpen: cVersionWhileOpen, stateWhileOpen: cStateWhileOpen, billClosedState: cClosed,
