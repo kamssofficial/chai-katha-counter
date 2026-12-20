@@ -1,0 +1,142 @@
+name: Feed build proof (published 0.1.54)
+
+# One question, one answer: does the counter the feed serves today open a table when a finger
+# lands on it, with no network, and print from the table it opened?
+#
+# This is not a candidate test and it gates nothing. It installs the published installer from
+# the v0.1.54 release, byte-verified against the hash that release's own latest.yml names, runs
+# it against a black-holed proxy, and reports the page snapshot packed inside it so the number
+# can be put beside the candidate's.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/feed-054-proof.yml'
+      - 'feed-click.mjs'
+permissions:
+  contents: read
+jobs:
+  feedbuild:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Playwright for the launch
+        shell: pwsh
+        run: |
+          npm init -y | Out-Null
+          npm install playwright@1.49.0 --no-audit --no-fund | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "playwright did not install" }
+      - name: Download the installer the feed names, and check it is that file
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $asset = 'Chai-Katha-Counter-Setup-0.1.54.exe'
+          $url = "https://github.com/kamssofficial/chai-katha-counter/releases/download/v0.1.54/$asset"
+          # The hash v0.1.54's own latest.yml publishes. A rebuild of the same version is not
+          # byte-identical, so this is the only honest check that we installed the published file.
+          $want = '3jegugEuPPdd1OatoE1IzRNJx+cvOGIxCR6c31j41kuijFvTAWTCavkVm0PDRw2POLRmtZvCLoEmMhB2zNOMjg=='
+          Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile 'feed-054.exe'
+          $bytes = (Get-Item 'feed-054.exe').Length
+          $sha = [System.Security.Cryptography.SHA512]::Create()
+          $fs = [System.IO.File]::OpenRead((Resolve-Path 'feed-054.exe'))
+          $got = [Convert]::ToBase64String($sha.ComputeHash($fs))
+          $fs.Close()
+          Write-Host "published asset $asset : $bytes bytes, sha512 $got"
+          Write-Host ('::error title=FEEDASSET::' + "$asset $bytes bytes sha512 $got")
+          if ($got -ne $want) { throw "the downloaded installer is not the file v0.1.54 names: $got" }
+          "CK_SETUP=$((Resolve-Path 'feed-054.exe').Path)" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Install it the way the shop does
+        shell: pwsh
+        run: |
+          $app = $null
+          $tried = @()
+          for ($try = 1; $try -le 3 -and -not $app; $try++) {
+            try { $p = Start-Process -FilePath $env:CK_SETUP -ArgumentList '/S','/D=C:\CKF' -Wait -PassThru -ErrorAction Stop; $tried += "try $try exit $($p.ExitCode)" }
+            catch { $tried += "try $try threw: $($_.Exception.Message)" }
+            for ($i = 0; $i -lt 45; $i++) {
+              Start-Sleep -Seconds 2
+              $app = (Get-ChildItem 'C:\CKF' -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1)
+              if ($app) { break }
+            }
+            if (-not $app) { Start-Sleep -Seconds 5 }
+          }
+          if (-not $app) { throw ("the published installer did not install: " + ($tried -join ' | ')) }
+          "CK_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "installed $($app.FullName) product version $($app.VersionInfo.ProductVersion) ($($tried -join ', '))"
+      - name: Read the page snapshot packed inside the install
+        shell: pwsh
+        run: |
+          # The page snapshot the shell carries, read straight out of the archive rather than
+          # off the screen: this is the number to compare with the candidate's.
+          $asar = Get-ChildItem 'C:\CKF' -Recurse -Filter 'app.asar' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $asar) { Write-Host 'no app.asar in the install'; exit 0 }
+          Write-Host "archive $($asar.FullName) $([math]::Round($asar.Length/1MB,1)) MB"
+          $t = [System.IO.File]::ReadAllText($asar.FullName, [System.Text.Encoding]::GetEncoding(28591))
+          $vers = [regex]::Matches($t, 'APP_VERSION\s*=\s*"?([0-9]{2,6})') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+          $jsons = [regex]::Matches($t, '"version"\s*:\s*([0-9]{2,6})') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+          Write-Host ("packed APP_VERSION values: " + ($vers -join ', '))
+          Write-Host ("packed version.json values: " + ($jsons -join ', '))
+          Write-Host ('::error title=PACKEDPAGE::' + 'APP_VERSION ' + ($vers -join ',') + ' / version.json ' + ($jsons -join ','))
+      - name: Add a test printer on a file port
+        shell: pwsh
+        run: |
+          Start-Service Spooler -ErrorAction SilentlyContinue
+          $out = "$env:RUNNER_TEMP\ck-feed.prn"
+          New-Item -ItemType File -Path $out -Force | Out-Null
+          Add-PrinterPort -Name $out -ErrorAction Stop
+          $drv = (Get-PrinterDriver | Where-Object { $_.Name -like '*Generic*Text*' } | Select-Object -First 1).Name
+          if (-not $drv) { $drv = 'Microsoft Print To PDF' }
+          Add-Printer -Name CKTest -DriverName $drv -PortName $out -ErrorAction Stop
+          rundll32 printui.dll,PrintUIEntry /y /n "CKTest"
+          "CK_PRINT_FILE=$out" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "driver: $drv"
+      - name: Run the published counter with no network, and click D1
+        shell: pwsh
+        env:
+          CK_PROFILE: ${{ runner.temp }}\ck-feed-profile
+          CK_RAW_DUMP: ${{ runner.temp }}\ck-feed-raw.bin
+        run: |
+          $out = (& node feed-click.mjs 2>&1 | Out-String)
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { Write-Host "feed-click.mjs exited $LASTEXITCODE" }
+      - name: The shell's own log
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($p in @("$env:APPDATA\chai-katha-counter\ck-diagnostic.log", "$env:APPDATA\Chai Katha Counter\ck-diagnostic.log")) {
+            if (Test-Path $p) {
+              $t = (Get-Content $p -Tail 30 | Out-String)
+              Write-Host "--- $p ---"
+              Write-Host $t
+              Write-Host ('::error title=SHELLLOG::' + ($t -replace "`r?`n", ' | '))
+            }
+          }
+      - name: The verdict
+        if: always()
+        shell: pwsh
+        run: |
+          # A measurement, not a gate: the job fails only when it could not measure. The verdict
+          # on the build is printed and annotated, and the feed decision stays with a person.
+          if (-not (Test-Path 'feed-click-report.json')) { throw 'the feed build test wrote no report' }
+          $r = Get-Content 'feed-click-report.json' -Raw | ConvertFrom-Json
+          $verdict = [ordered]@{
+            build = '0.1.54 (published)'
+            pageVersion = $r.pageVersion
+            servedPageVersion = $r.servedPageVersion
+            origin = $r.origin
+            pageUrl = $r.pageUrl
+            clickLandedOn = if ($r.click) { "$($r.click.topTag).$($r.click.topCls)" } else { $null }
+            viewAfterClick = $r.viewAfterClick
+            clickOpensTable = $r.clickOpened
+            printBytes = $r.printBytes
+            printError = $r.printErr
+            fatal = $r.fatal
+          }
+          $line = ($verdict | ConvertTo-Json -Compress -Depth 4)
+          Write-Host $line
+          Write-Host ('::error title=FEEDVERDICT::' + $line)
+          if ($r.fatal) { throw ("the feed build test did not finish: " + $r.fatal) }
+          Write-Host 'measured; the feed decision is not this job''s to make'
