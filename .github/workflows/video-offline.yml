@@ -51,16 +51,18 @@ jobs:
           $v = $null
           try { $v = (& ffmpeg -version 2>&1 | Select-Object -First 1) } catch {}
           if (-not $v) { choco install ffmpeg -y --no-progress | Out-Host }
-      - name: Cut the internet, keep the LAN
+      - name: Cut the counter off the internet, keep the LAN
         shell: pwsh
+        env:
+          # the counter's own exe is blocked from every public address; private ranges stay open
+          BLOCK_RANGES: '1.0.0.0-9.255.255.255,11.0.0.0-126.255.255.255,128.0.0.0-172.15.255.255,172.32.0.0-192.167.255.255,192.169.0.0-223.255.255.255'
         run: |
           ipconfig | Out-String | Write-Host
-          $gw = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1).NextHop
-          Write-Host ("default gateway before: " + $gw)
-          route delete 0.0.0.0 mask 0.0.0.0 2>&1 | Out-Host
-          Start-Sleep -Seconds 2
-          try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'https://chaikathaapp.kamss.in/' -TimeoutSec 10 -ErrorAction Stop; Write-Host ('INTERNET STILL UP: ' + $r.StatusCode) } catch { Write-Host ('internet down: ' + $_.Exception.Message) }
-          if ($gw) { $p = Test-Connection -ComputerName $gw -Count 2 -Quiet; Write-Host ('gateway still reachable on the LAN: ' + $p) }
+          netsh advfirewall firewall delete rule name="ck-no-internet" | Out-Null
+          netsh advfirewall firewall add rule name="ck-no-internet" dir=out program="$env:CK_EXE" action=block remoteip=$env:BLOCK_RANGES enable=yes profile=any | Out-Host
+          netsh advfirewall firewall show rule name="ck-no-internet" | Out-String | Write-Host
+          # the machine itself stays online so the job can still report; only the counter is cut
+          try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'https://chaikathaapp.kamss.in/' -TimeoutSec 10 -ErrorAction Stop; Write-Host ('machine internet: up (' + $r.StatusCode + ') - the counter exe is the only thing blocked') } catch { Write-Host ('machine internet: down - ' + $_.Exception.Message) }
       - name: Probe the counter
         shell: pwsh
         env:
