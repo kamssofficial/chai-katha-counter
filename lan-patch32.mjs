@@ -112,6 +112,22 @@ const okOld = "    return { ok: true, current: app.getVersion(), version: v || '
 must(main.includes(okOld), 'the page check success line is not where expected');
 main = main.replace(okOld, "    if (!newer) ckSayLatest();\n" + okOld.replace('state: ckUpdateState', 'message: ckUpdateState.message, reachable: ckUpdateState.reachable, state: ckUpdateState'));
 
+// ---- 3b. an older feed version is not an update -----------------------------
+// The page's check used to answer "update available" whenever the feed's version string merely
+// differed from this build's, so a feed serving 0.0.1 told a 0.1.55 counter there was an update.
+const newerOld = "    const newer = !!(v && v !== app.getVersion());";
+must(main.includes(newerOld), 'the newer computation is not where expected');
+main = main.replace(newerOld, "    const newer = !!(v && ckIsNewer(v, app.getVersion()));");
+const helperAnchor = "  const ckClassifyFailure = async (why) => {";
+must(main.includes(helperAnchor), 'the classifier anchor is not where expected');
+main = main.replace(helperAnchor, [
+  "  const ckVerParts = (v) => String(v || '').replace(/^v/i, '').split(/[.+-]/).slice(0, 3).map((x) => parseInt(x, 10) || 0);",
+  "  const ckIsNewer = (a, b) => { const A = ckVerParts(a), B = ckVerParts(b); for (let i = 0; i < 3; i++) { if ((A[i] || 0) > (B[i] || 0)) return true; if ((A[i] || 0) < (B[i] || 0)) return false; } return false; };",
+  helperAnchor,
+].join('\n'));
+must(main.includes('const newer = !!(v && ckIsNewer(v, app.getVersion()));'), 'the ordered comparison did not apply');
+must(main.includes('const ckIsNewer = (a, b) =>'), 'the version comparison helper did not apply');
+
 // ---- 4. prove the patch landed --------------------------------------------
 must(main.includes("ckSayUnreachable"), 'the unreachable sentence did not apply');
 must(main.includes("Could not check for updates: GitHub could not be reached"), 'the unreachable text did not apply');
