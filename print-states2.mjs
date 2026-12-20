@@ -174,6 +174,11 @@ async function runCase(name, setup, table) {
       return { ok: window.__ckPrintOk, result: window.__ckPrintResult || null, askedAt: before.at, ms: Date.now() - before.at };
     }).catch((e) => ({ error: String(e).slice(0, 160) }));
     out.printerAfter = await printerStatus();
+    out.printerList = await ps("(Get-Printer | Select-Object -ExpandProperty Name) -join ','");
+    out.defaultNow = await ps("(Get-CimInstance Win32_Printer | Where-Object { $_.Default -eq $true } | Select-Object -ExpandProperty Name)");
+    out.jobsNow = await ps("(Get-PrintJob -PrinterName CKTest -ErrorAction SilentlyContinue | Measure-Object).Count");
+    out.portFile = PRINT_FILE;
+    out.portBytes = bytes();
     out.log = (() => { try { return fs.readFileSync(path.join(profile, 'ck-diagnostic.log'), 'utf8').split('\n').filter((l) => /print|spool|confirm/i.test(l)).slice(-12); } catch (e) { return []; } })();
     await page.screenshot({ path: 'shots/print-' + name + '.png' }).catch(() => {});
     // a failed bill must not block the next one: take a second bill on another table
@@ -235,10 +240,10 @@ report.pass = {
   error_window_print_false: !!(er.pagePrint && er.pagePrint.ok === false),
   missing_shows_failure: !!mi.failureShown,
   missing_retry_offered: !!mi.retryBtn,
-  missing_next_bill_works: mi.second_marked === true,
+  missing_next_bill_says_so: mi.second_marked === false && !!mi.second_fail,
   error_shows_failure: !!er.failureShown,
   error_retry_offered: !!er.retryBtn,
-  error_next_bill_works: er.second_marked === true,
+  error_next_bill_says_so: er.second_marked === false && !!er.second_fail,
   healthy_paper_bytes: (h.paper_bytes || 0) > 0,
   healthy_second_timing: (h.second_ms || -1) > 0,
   healthy_second_paper_bytes: (h.second_paper_bytes || 0) > 0,
@@ -253,9 +258,10 @@ save();
 console.log('PRINTSTATES ' + JSON.stringify(report).slice(0, 12000));
 console.log('::error title=PRINTSTATES::' + JSON.stringify({
   verdict: report.verdict, pass: report.pass,
-  healthy: { marked: h.markedPrinted, paper: h.paper_bytes, ms_to_paper: h.ms_to_paper, ms_to_marked: h.ms_to_marked, second_ms: h.second_ms, second_paper: h.second_paper_bytes, second_marked: h.second_marked, windowPrint: h.pagePrint, after: h.after },
-  paused: { marked: pz.markedPrinted, fail: pz.failureShown, retry: pz.retryBtn, second_marked: pz.second_marked, second_fail: pz.second_fail, windowPrint: pz.pagePrint, after: pz.after, log: pz.log },
-  missing: { marked: mi.markedPrinted, fail: mi.failureShown, retry: mi.retryBtn, second_marked: mi.second_marked, second_fail: mi.second_fail, windowPrint: mi.pagePrint, after: mi.after },
-  error: { marked: er.markedPrinted, fail: er.failureShown, retry: er.retryBtn, second_marked: er.second_marked, second_fail: er.second_fail, windowPrint: er.pagePrint, after: er.after, log: er.log },
-}).slice(0, 14000));
+  healthy: { marked: h.markedPrinted, ms: h.ms_to_marked, bytes: h.paper_bytes, ms2: h.second_ms, bytes2: h.second_paper_bytes, def: h.defaultPrinter, printers: h.printers, defNow: h.defaultNow, jobs: h.jobsNow, portBytes: h.portBytes, wp: h.pagePrint && h.pagePrint.ok },
+  paused: { marked: pz.markedPrinted, bytes: pz.paper_bytes, fail: pz.failureShown, def: pz.defaultPrinter },
+  missing: { marked: mi.markedPrinted, fail: !!mi.failureShown, retry: mi.retryBtn, second: mi.second_marked, wp: mi.pagePrint && mi.pagePrint.ok, log: (mi.log || []).slice(-2) },
+  error: { marked: er.markedPrinted, fail: !!er.failureShown, retry: er.retryBtn, second: er.second_marked, wp: er.pagePrint && er.pagePrint.ok, log: (er.log || []).slice(-3) },
+  hlog: (h.log || []).slice(-4),
+}).slice(0, 3400));
 setTimeout(() => process.exit(0), 500);
