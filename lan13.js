@@ -593,6 +593,16 @@ function start(opts) {
 
   const printRaw = async (job) => {
     if (!job || typeof job !== 'object') return { ok: false, reason: 'no receipt data for a raw slip' };
+    /* An empty bill is not a document. A slip with nothing on it charges nobody, tells nobody
+       anything, and on 20 December one was printed on an empty table and left a Rs 0 record in the
+       shop's day. Refused here, at the one point every raw path goes through, so no page path we
+       have not found can put an empty slip on paper: nothing is built, nothing is written to the
+       printer, and the refusal goes back to the page with a reason it can show. */
+    const emptyLines = (Array.isArray(job.items) ? job.items : []).filter((i) => i && (Number(i.qty) > 0 || Number(i.amount) > 0));
+    if (!emptyLines.length) {
+      logf('refused an empty ' + (job.kind === 'kot' ? 'KOT' : 'bill') + ' for ' + (job.ref || '(no table)') + ': no items on it');
+      return { ok: false, printed: false, empty: true, bytes: 0, reason: 'nothing on this bill, so nothing was printed' };
+    }
     const printer = await rawPrinter();
     if (!printer) return { ok: false, reason: 'no printer to write to' };
     const w = await slipWidth();
