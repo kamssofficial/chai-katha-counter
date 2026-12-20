@@ -317,12 +317,36 @@ try {
       const r = best.getBoundingClientRect();
       const cx = Math.round(r.left + r.width / 2), cy = Math.round(r.top + r.height / 2);
       const top = document.elementFromPoint(cx, cy);
+      // What sits above the page, and where the click actually lands. The audit cleared the page in
+      // Chrome at every width, so if the card is unclickable here the answer is in the shell: either
+      // something is painted above #app, or the page is scaled so the click point misses the card.
+      const describe = (n) => {
+        if (!n) return null;
+        const cs = getComputedStyle(n);
+        const rr = n.getBoundingClientRect();
+        return {
+          tag: n.tagName, id: String(n.id || ''), cls: String(n.className || '').slice(0, 60),
+          pos: cs.position, z: cs.zIndex, pe: cs.pointerEvents, op: cs.opacity,
+          box: [Math.round(rr.left), Math.round(rr.top), Math.round(rr.width), Math.round(rr.height)],
+        };
+      };
+      const app = document.getElementById('app');
+      const aboveApp = Array.from(document.body.children)
+        .filter((n) => n !== app)
+        .map(describe)
+        .filter((d) => d && d.box[2] > 0 && d.box[3] > 0 && d.pos !== 'static');
+      const stackAtPoint = document.elementsFromPoint(cx, cy).slice(0, 6).map(describe);
       return {
         cx: cx, cy: cy, cardW: Math.round(r.width), cardH: Math.round(r.height),
+        cardBox: [Math.round(r.left), Math.round(r.top)],
         topTag: top ? top.tagName : '', topId: top ? String(top.id || '') : '',
         topClass: top ? String(top.className || '').slice(0, 80) : '',
         topIsCard: !!(top && (top === best || best.contains(top) || top.contains(best))),
         winW: window.innerWidth, winH: window.innerHeight,
+        dpr: window.devicePixelRatio,
+        vvScale: (window.visualViewport && window.visualViewport.scale) || 1,
+        bodyScrollW: document.documentElement.scrollWidth, bodyScrollH: document.documentElement.scrollHeight,
+        aboveApp: aboveApp, stackAtPoint: stackAtPoint,
       };
     });
     out.clickProof = spot;
