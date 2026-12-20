@@ -118,7 +118,7 @@ jobs:
           if ($packed -eq 'none') { throw 'the package carries no page version marker' }
           if ($packed -ne $fetched) { throw "the package carries page $packed but the build fetched page $fetched" }
           if ($live -eq 'unknown') { throw 'the live page version could not be read; a build does not go out without it' }
-          if ([int]$packed -lt [int]$live) { throw "the package carries page $packed, older than the live page $live: this build does not go out" }
+          if ([int]$packed -lt [int]$live) { throw "the package carries page $packed, older than the live page ${live}: this build does not go out" }
           $packed | Out-File -FilePath dist/pagesnapshot.txt -Encoding ascii -NoNewline
           Write-Host "the package carries the live page snapshot ($packed)"
       - name: Check what was built
