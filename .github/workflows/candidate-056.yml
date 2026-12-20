@@ -438,7 +438,7 @@ jobs:
           $b.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
           $sha = [System.Security.Cryptography.SHA256]::Create()
           $newIcon = ([BitConverter]::ToString($sha.ComputeHash($ms.ToArray())) -replace '-', '').Substring(0, 16)
-          $u = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*Chai*' })
+          $u = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Chai Katha Counter*' })
           $lnks = @(Get-ChildItem "$env:USERPROFILE\Desktop" -Filter *.lnk -ErrorAction SilentlyContinue) + @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*Chai*' })
           $summary = [ordered]@{ oldVersion = '0.1.21'; oldIcon = $env:CK_OLD_ICON; newIcon = $newIcon; sameIcon = ($env:CK_OLD_ICON -eq $newIcon); version = $new.VersionInfo.ProductVersion; uninstallEntries = $u.Count; shortcuts = $lnks.Count; exe = $new.FullName }
           "CK_EXE=$($new.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
@@ -676,7 +676,7 @@ jobs:
             $rows = @()
             $paths = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
             foreach ($p in $paths) {
-              foreach ($u in @(Get-ItemProperty $p -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*Chai*' })) {
+              foreach ($u in @(Get-ItemProperty $p -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Chai Katha Counter*' })) {
                 $rows += [pscustomobject]@{ name = [string]$u.DisplayName; version = [string]$u.DisplayVersion; where = [string]$u.InstallLocation; key = [string]$u.PSChildName }
               }
             }
