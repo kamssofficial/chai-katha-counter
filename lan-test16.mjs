@@ -194,6 +194,16 @@ try {
   // Which process owns this page: the userAgent carries the app name and version, so the report
   // can say whether a cell measured the build under test or an older install.
   out.pageUserAgent = await page.evaluate(() => String(navigator.userAgent || '')).catch(() => '');
+  // And read the preload the running app actually shipped, so a build that differs from the
+  // source is named instead of inferred.
+  out.preloadProbe = await one.app.evaluate(async ({ app }) => {
+    try {
+      const fs2 = require('fs'), path2 = require('path');
+      const p2 = path2.join(app.getAppPath(), 'preload.js');
+      const src2 = fs2.readFileSync(p2, 'utf8');
+      return { path: p2, bytes: src2.length, hasCkPrintDoc: src2.indexOf('ckPrintDoc') >= 0, hasPrintDocInvoke: src2.indexOf('ck:print-doc') >= 0 };
+    } catch (e) { return { error: String((e && e.message) || e) }; }
+  });
   out.docBridgeSrc = await page.evaluate(() => {
     try { return typeof window.ckPrintDoc === 'function' ? String(window.ckPrintDoc).slice(0, 120) : ''; } catch (e) { return 'unreadable'; }
   });
@@ -358,6 +368,7 @@ try {
     pageOrigin: out.origin,
     docBridgeSrc: out.docBridgeSrc || '',
     pageUserAgent: out.pageUserAgent || '',
+    preloadProbe: out.preloadProbe || null,
     servedPageVersion: (function () { try { const hit = (out.diag || []).filter(function (l) { return String(l).indexOf('active packaged page version=') >= 0; }).pop(); return hit ? String(hit).split('active packaged page version=')[1].slice(0, 60) : ''; } catch (e) { return ''; } })(),
     paperWidthDots: out.paperWidth,
     billSlipDate: billDate ? new Date(billDate).toISOString() : 'unreadable',
