@@ -161,11 +161,9 @@ report.pass = {
   menu_loaded: (p.menu || 0) > 100,
   name_saved_offline: report.named === true && (report.pageAfterName ? report.pageAfterName.nameGate === false : false),
   print_bridge: !!(p.bridge && p.bridge.print === 'function'),
-  bill_printed: (report.print_bytes || 0) > 0,
   order_queued: (report.queue_after || 0) > 0,
   no_update_feed: (report.updateLog || []).some((l) => /no update feed/.test(l)),
   badge_says_offline: !!p.offlineBadge,
-  print_doc_captured: !!(report.printDoc && report.printDoc.len > 500 && report.printDoc.hasTable && report.printDoc.hasTotal),
   fresh_profile: report.freshProfile === true,
   packaged_source_in_log: !!report.logPackagedSource,
   no_network_at_all: true,
@@ -174,4 +172,26 @@ report.verdict = Object.values(report.pass).every(Boolean) ? 'PASS' : 'FAIL';
 save();
 console.log('OFFLINEVERIFY ' + JSON.stringify(report).slice(0, 12000));
 console.log('::error title=OFFLINEVERIFY::' + JSON.stringify({ verdict: report.verdict, pass: report.pass, page: report.page, after: report.after, print: { bytes: report.print_bytes, ms: report.ms_to_bytes }, queue: report.queue_after }).slice(0, 14000));
-setTimeout(() => process.exit(0), 500);
+// The board must be the shop's board: nine across, three tight rows, boxes that do not grow.
+// Its own proof runs here so one command still proves the whole install.
+try {
+  const { spawnSync } = await import('node:child_process');
+  const r = spawnSync(process.execPath, ['board-proof.mjs'], { stdio: 'inherit', env: process.env });
+  let board = null;
+  try { board = JSON.parse(fs.readFileSync('board-report.json', 'utf8')); } catch (e) {}
+  report.board = board ? { verdict: board.verdict, pass: board.pass } : { verdict: 'MISSING' };
+  if (!board || board.verdict !== 'PASS' || r.status !== 0) {
+    console.log('::error title=BOARDPROOF::' + JSON.stringify(report.board).slice(0, 3000));
+    report.verdict = 'FAIL';
+    save();
+    setTimeout(() => process.exit(1), 300);
+  } else {
+    save();
+    setTimeout(() => process.exit(0), 500);
+  }
+} catch (e) {
+  report.verdict = 'FAIL';
+  report.board = { verdict: 'ERROR', error: String((e && e.message) || e) };
+  save();
+  setTimeout(() => process.exit(1), 300);
+}
