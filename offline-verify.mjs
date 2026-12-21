@@ -172,6 +172,26 @@ report.verdict = Object.values(report.pass).every(Boolean) ? 'PASS' : 'FAIL';
 save();
 console.log('OFFLINEVERIFY ' + JSON.stringify(report).slice(0, 12000));
 console.log('::error title=OFFLINEVERIFY::' + JSON.stringify({ verdict: report.verdict, pass: report.pass, page: report.page, after: report.after, print: { bytes: report.print_bytes, ms: report.ms_to_bytes }, queue: report.queue_after }).slice(0, 14000));
+// Does it open the way the shop opens it: from the shortcut the installer made.
+try {
+  const { spawnSync } = await import('node:child_process');
+  const r = spawnSync(process.execPath, ['launch-proof.mjs'], { stdio: 'inherit', env: process.env });
+  let launch = null;
+  try { launch = JSON.parse(fs.readFileSync('launch-report.json', 'utf8')); } catch (e) {}
+  report.launch = launch ? { verdict: launch.verdict, pass: launch.pass, window: launch.window, shortcut: launch.shortcut, sig: launch.signatureInstalled } : { verdict: 'MISSING' };
+  if (!launch || launch.verdict !== 'PASS') {
+    console.log('::error title=LAUNCHPROOF::' + JSON.stringify(report.launch).slice(0, 3000));
+    report.verdict = 'FAIL';
+    save();
+    setTimeout(() => process.exit(1), 300);
+  }
+} catch (e) {
+  report.verdict = 'FAIL';
+  report.launch = { verdict: 'ERROR', error: String((e && e.message) || e) };
+  save();
+  setTimeout(() => process.exit(1), 300);
+}
+
 // The board must be the shop's board: nine across, three tight rows, boxes that do not grow.
 // Its own proof runs here so one command still proves the whole install.
 try {

@@ -390,6 +390,65 @@ pre2 = pre2.replace(oldFinally, [
 write('preload.js', pre2);
 must(pre2.includes('window.__ckPrintOk'), 'the preload print verdict did not apply');
 
+// ---- 2h3. the update offer on screen: one tap, and it says why it is holding back --------
+pre2 = read('preload.js');
+must(!pre2.includes('ckUpdBar'), 'the update bar is already in this copy');
+pre2 += [
+  '',
+  "window.ckUpdateCheck = () => ipcRenderer.invoke('ck:update-check');",
+  "window.ckUpdateInstall = (why) => ipcRenderer.invoke('ck:update-install', String(why || ''));",
+  '// The shell checks its own release and offers the update here. Nothing installs by itself:',
+  '// the shop taps, and the tap is refused while a bill is open, an order is being taken or',
+  '// anything is printing - with the reason on screen rather than a button that does nothing.',
+  '(function(){',
+  '  var bar=null, btn=null, msg=null, shown=null;',
+  '  function busy(){',
+  '    try{',
+  '      if(typeof window.pendingPrints==="number" && window.pendingPrints>0) return "a bill is printing";',
+  '      if(typeof S!=="undefined" && S){',
+  '        try{ if(typeof cartItems==="function" && cartItems().length) return "an order is being taken"; }catch(e){}',
+  '        if(S.view==="order") return "a bill is open";',
+  '      }',
+  '    }catch(e){}',
+  '    return "idle";',
+  '  }',
+  '  function paint(state){',
+  '    if(!state || !state.available) return;',
+  '    shown=state.available;',
+  '    if(!bar){',
+  '      bar=document.createElement("div");',
+  '      bar.id="ckUpdBar";',
+  '      bar.style.cssText="position:fixed;right:14px;bottom:14px;z-index:2147483000;background:#0e3b1c;color:#fff;border-radius:14px;padding:10px 12px;font:600 13px/1.35 system-ui,Segoe UI,sans-serif;box-shadow:0 6px 22px rgba(0,0,0,.35);max-width:300px";',
+  '      msg=document.createElement("div");',
+  '      btn=document.createElement("button");',
+  '      btn.style.cssText="margin-top:8px;width:100%;border:0;border-radius:10px;padding:9px 10px;font:700 13px system-ui,Segoe UI,sans-serif;background:#fff;color:#0e3b1c;cursor:pointer";',
+  '      btn.onclick=function(){',
+  '        var why=busy();',
+  '        if(why!=="idle"){ msg.textContent="Update ready - finish this first: "+why; btn.disabled=true; setTimeout(tick,400); return; }',
+  '        btn.disabled=true; btn.textContent="Installing..."; msg.textContent="Installing "+shown.version+". The counter will restart.";',
+  '        Promise.resolve(window.ckUpdateInstall(why)).then(function(r){ if(r&&r.ok) return; btn.disabled=false; btn.textContent="Install update"; msg.textContent="Could not install: "+((r&&r.reason)||"unknown"); }).catch(function(e){ btn.disabled=false; btn.textContent="Install update"; msg.textContent="Could not install: "+((e&&e.message)||e); });',
+  '      };',
+  '      bar.appendChild(msg); bar.appendChild(btn);',
+  '      document.body.appendChild(bar);',
+  '    }',
+  '    tick();',
+  '  }',
+  '  function tick(){',
+  '    if(!bar||!shown) return;',
+  '    var why=busy();',
+  '    msg.textContent="Update "+shown.version+" ready (running "+((shown.current)||"")+").";',
+  '    if(why==="idle"){ btn.disabled=false; btn.textContent="Install update"; }',
+  '    else { btn.disabled=true; btn.textContent="Install update"; msg.textContent="Update "+shown.version+" ready - held back: "+why+"."; }',
+  '  }',
+  '  setInterval(function(){ try{ tick(); }catch(e){} }, 1500);',
+  '  function check(){ try{ Promise.resolve(window.ckUpdateCheck()).then(function(st){ if(st&&st.available) paint(Object.assign({current:st.current},st)); }); }catch(e){} }',
+  '  setTimeout(check, 22000); setInterval(check, 6*60*60*1000);',
+  '})();',
+  '',
+].join('\n');
+write('preload.js', pre2);
+must(pre2.includes('ckUpdBar'), 'the update bar did not apply');
+
 // (2) the receipt-document bridge sets the same verdict
 const oldDoc = "  try { return ipcRenderer.invoke('ck:print-doc', String(html || '')); } catch (e) { return Promise.resolve({ ok: false, reason: 'no bridge' }); }";
 must(pre2.includes(oldDoc), 'the preload ckPrintDoc bridge was not found');
@@ -425,6 +484,118 @@ app = app.replace(oldTail, '}).then(()=>{if(window.__ckPrintOk===false){try{toas
 write('site/app.js', app);
 must(app.includes('window.__ckPrintOk'), 'the page print verdict did not apply');
 
+
+// ---- 2h1. the window must appear even if the page never says it is ready ----------------
+// The window is created hidden and shown on ready-to-show. If the page never gets there - a
+// dead line, a blocked load, a slow first run - the app sits invisible and looks like it never
+// opened. This shows it anyway, and leaves a line in the log saying which way it happened.
+let mainShow = read('main.js');
+const showOld = [
+  '  mainWindow.once(\'ready-to-show\', () => {',
+  '    mainWindow.maximize();',
+  '    mainWindow.show();',
+  '  });',
+].join('\n');
+must(mainShow.includes(showOld), 'the window show block is not the one this patch expects');
+mainShow = mainShow.replace(showOld, [
+  '  mainWindow.once(\'ready-to-show\', () => {',
+  '    mainWindow.maximize();',
+  '    mainWindow.show();',
+  '    ckDiag(\'window shown on ready-to-show\');',
+  '  });',
+  '  // A window that never becomes ready must still appear: an invisible app is indistinguishable',
+  '  // from an app that did not start, and that is what the shop would report.',
+  '  setTimeout(() => {',
+  '    try {',
+  '      if (!mainWindow || mainWindow.isDestroyed()) return;',
+  '      if (mainWindow.isVisible()) return;',
+  '      ckDiag(\'window not ready after 8s - showing it anyway\');',
+  '      mainWindow.maximize();',
+  '      mainWindow.show();',
+  '      mainWindow.focus();',
+  '    } catch (e) { ckDiag(\'window fallback show failed: \' + ((e && e.message) || e)); }',
+  '  }, 8000);',
+].join('\n'));
+write('main.js', mainShow);
+must(mainShow.includes('showing it anyway'), 'the window fallback did not apply');
+
+// ---- 2h2. the updater: our own channel, one tap, and never in the middle of service ----
+// The app checks one file in its own release (offline-latest/offline-update.json), refuses
+// anything that is not this app, and never installs by itself: it offers, and the shop taps.
+// The tap is refused while a bill is open, while an order is being taken or while anything is
+// printing, and the app says which of those is holding it back.
+let mainUpd = read('main.js');
+const updAnchor2 = "let ckRealDocHandler = null;";
+must(mainUpd.includes(updAnchor2), 'the updater anchor was not found');
+mainUpd = mainUpd.replace(updAnchor2, [
+  '    // ---- updater ----',
+  "    const CK_UPD_MANIFEST = 'https://github.com/kamssofficial/chai-katha-counter/releases/download/offline-latest/offline-update.json';",
+  '    let ckUpdAvailable = null;',
+  '    let ckUpdChecking = false;',
+  '    let ckUpdLastError = null;',
+  '    const ckUpdCmp = (a, b) => {',
+  "      const pa = String(a || '').split('.').map((x) => parseInt(x, 10) || 0);",
+  "      const pb = String(b || '').split('.').map((x) => parseInt(x, 10) || 0);",
+  '      for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0); }',
+  '      return 0;',
+  '    };',
+  '    const ckUpdCheck = async () => {',
+  '      if (ckUpdChecking) return { available: ckUpdAvailable, current: app.getVersion(), error: ckUpdLastError };',
+  '      ckUpdChecking = true;',
+  '      try {',
+  "        const res = await net.fetch(CK_UPD_MANIFEST + '?t=' + Date.now(), { cache: 'no-store' });",
+  "        if (!res.ok) throw new Error('update list not reachable (' + res.status + ')');",
+  '        const m = await res.json();',
+  "        if (!m || m.product !== 'Chai Katha Counter Offline' || m.appId !== 'com.chaikatha.counter.offline') throw new Error('the update is not this app');",
+  '        ckUpdAvailable = ckUpdCmp(m.version, app.getVersion()) > 0 ? m : null;',
+  '        ckUpdLastError = null;',
+  '        ckDiag(\'update check: running \' + app.getVersion() + \', offered \' + (ckUpdAvailable ? ckUpdAvailable.version : \'nothing\') + (ckUpdLastError ? \' \' + ckUpdLastError : \'\'));',
+  '      } catch (e) {',
+  '        ckUpdLastError = String((e && e.message) || e);',
+  '        ckDiag(\'update check failed: \' + ckUpdLastError);',
+  '      } finally { ckUpdChecking = false; }',
+  '      return { available: ckUpdAvailable, current: app.getVersion(), error: ckUpdLastError };',
+  '    };',
+  '    const ckUpdInstall = async (reason) => {',
+  "      if (String(reason || '') !== 'idle') return { ok: false, reason: 'not idle: ' + reason };",
+  '      const m = ckUpdAvailable;',
+  "      if (!m) return { ok: false, reason: 'no update offered' };",
+  "      if (!/^https:\\/\\/github\\.com\\/kamssofficial\\/chai-katha-counter\\/releases\\/download\\/offline-latest\\//.test(String(m.url || ''))) return { ok: false, reason: 'not our release' };",
+  '      try {',
+  '        ckDiag(\'update: downloading \' + m.version);',
+  "        const res = await net.fetch(m.url, { cache: 'no-store' });",
+  "        if (!res.ok) throw new Error('download failed (' + res.status + ')');",
+  '        const buf = Buffer.from(await res.arrayBuffer());',
+  "        const crypto = require('crypto');",
+  "        const sha = crypto.createHash('sha256').update(buf).digest('hex');",
+  "        if (m.sha256 && sha.toLowerCase() !== String(m.sha256).toLowerCase()) throw new Error('the download does not match its checksum');",
+  "        const dest = path.join(app.getPath('temp'), 'ck-offline-update-' + m.version + '.exe');",
+  '        fs.writeFileSync(dest, buf);',
+  '        // Refuse anything that is not this app, checked on the file itself.',
+  "        const ps = 'powershell.exe';",
+  "        const info = await new Promise((resolve) => {",
+  "          require('child_process').execFile(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '(Get-Item -LiteralPath ' + JSON.stringify(dest) + ').VersionInfo.ProductName'], { timeout: 20000, windowsHide: true }, (e, out) => resolve(String(out || '').trim()));",
+  '        });',
+  "        if (info !== 'Chai Katha Counter Offline') throw new Error('the update is not this app (' + info + ')');",
+  "        ckDiag('update: installing ' + m.version);",
+  "        require('child_process').spawn(dest, ['/S'], { detached: true, stdio: 'ignore' }).unref();",
+  '        setTimeout(() => { try { app.quit(); } catch (e) {} }, 800);',
+  '        return { ok: true, version: m.version };',
+  '      } catch (e) {',
+  '        ckUpdLastError = String((e && e.message) || e);',
+  "        ckDiag('update failed: ' + ckUpdLastError);",
+  '        return { ok: false, reason: ckUpdLastError };',
+  '      }',
+  '    };',
+  "    ipcMain.handle('ck:update-check', async () => ckUpdCheck());",
+  "    ipcMain.handle('ck:update-install', async (event, reason) => ckUpdInstall(reason));",
+  "    ipcMain.handle('ck:update-version', async () => ({ version: app.getVersion() }));",
+  '    setTimeout(() => { ckUpdCheck().catch(() => {}); }, 20000);',
+  '    setInterval(() => { ckUpdCheck().catch(() => {}); }, 6 * 60 * 60 * 1000);',
+  updAnchor2,
+].join('\n'));
+write('main.js', mainUpd);
+must(mainUpd.includes('ck:update-install'), 'the updater did not apply');
 
 // ---- 2i. the counter board: nine across, three tight rows, boxes that do not grow ------
 // The page's own stylesheet pins the table cards with selectors built from dozens of :not(#zzz)
