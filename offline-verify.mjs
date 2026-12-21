@@ -162,7 +162,7 @@ report.pass = {
   name_saved_offline: report.named === true && (report.pageAfterName ? report.pageAfterName.nameGate === false : false),
   print_bridge: !!(p.bridge && p.bridge.print === 'function'),
   order_queued: (report.queue_after || 0) > 0,
-  no_update_feed: (report.updateLog || []).some((l) => /no update feed/.test(l)),
+  only_our_update_channel: (report.updateLog || []).some((l) => /no update feed/.test(l)) && !/publish/.test(fs.readFileSync('package.json', 'utf8')),
   badge_says_offline: !!p.offlineBadge,
   fresh_profile: report.freshProfile === true,
   packaged_source_in_log: !!report.logPackagedSource,

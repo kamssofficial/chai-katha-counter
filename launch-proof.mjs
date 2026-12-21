@@ -11,6 +11,14 @@ const ps = (cmd, timeout = 120000) => new Promise((res) => {
 });
 
 const report = { at: new Date().toISOString() };
+process.on('uncaughtException', (e) => {
+  console.log('::error title=LAUNCHPROOF::' + JSON.stringify({ verdict: 'CRASH', error: String((e && e.stack) || e).slice(0, 1500) }));
+  setTimeout(() => process.exit(1), 200);
+});
+process.on('unhandledRejection', (e) => {
+  console.log('::error title=LAUNCHPROOF::' + JSON.stringify({ verdict: 'CRASH', error: String((e && e.stack) || e).slice(0, 1500) }));
+  setTimeout(() => process.exit(1), 200);
+});
 const name = 'Chai Katha Counter Offline';
 
 try {

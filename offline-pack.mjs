@@ -216,15 +216,31 @@ main = main.replace(winAnchor, [
   '    // back where the printer is a file-port driver that cannot render it.',
   '    // ---- printed must mean paper: confirm the job with the Windows spooler ----',
   '    let ckRealDocHandler = null;',
+  '    // The spooler check, inline. A .ps1 inside app.asar cannot be read by PowerShell, which',
+  '    // is how 0.2.0 ended up treating an unreadable check as a successful print.',
+  '    const CK_SPOOL_PS = [',
+  "      '$ErrorActionPreference=\"SilentlyContinue\"',",
+  "      'Add-Type -AssemblyName System.Drawing',",
+  "      '$s=New-Object System.Drawing.Printing.PrinterSettings',",
+  "      '$name=$s.PrinterName',",
+  "      '$ok=[bool]$s.IsValid',",
+  "      '$status=\"\"',",
+  "      '$jobs=@()',",
+  "      'if($ok){$p=Get-Printer -Name $name; if($p){$status=[string]$p.PrinterStatus}else{$ok=$false}}',",
+  "      'if($ok){$jobs=@(Get-PrintJob -PrinterName $name | ForEach-Object { @{id=[string]$_.Id; status=[string]$_.JobStatus} })}',",
+  "      '[ordered]@{ok=$ok; printer=$name; status=$status; jobs=$jobs} | ConvertTo-Json -Compress -Depth 4',",
+  "    ].join('; ');",
   '    const ckSpool = () => new Promise((resolve) => {',
   "      if (process.platform !== 'win32') return resolve({ ok: true, skipped: 'not windows' });",
   '      const t0 = Date.now();',
   '      try {',
-  "        require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'printcheck.ps1')], { timeout: 9000, windowsHide: true, maxBuffer: 262144 }, (err, stdout) => {",
+  "        // Inline, not a file: a script inside app.asar cannot be read by PowerShell, and a check",
+  "        // that cannot run must never be read as 'assume it printed'.",
+  "        require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', CK_SPOOL_PS], { timeout: 9000, windowsHide: true, maxBuffer: 262144 }, (err, stdout) => {",
   "          const line = String(stdout || '').trim().split(/\\r?\\n/).filter(Boolean).pop() || '';",
   '          let j = null;',
   '          try { j = JSON.parse(line); } catch (e) {}',
-  "          if (!j) return resolve({ ok: true, unverified: String((err && err.message) || 'unreadable'), ms: Date.now() - t0 });",
+  "          if (!j) { ckDiag('spooler check could not run: ' + String((err && err.message) || 'unreadable')); return resolve({ ok: false, unreadable: String((err && err.message) || 'unreadable'), ms: Date.now() - t0 }); }",
   '          j.ms = Date.now() - t0;',
   '          resolve(j);',
   '        });',
@@ -395,6 +411,29 @@ pre2 = read('preload.js');
 must(!pre2.includes('ckUpdBar'), 'the update bar is already in this copy');
 pre2 += [
   '',
+  "window.ckPrinterState = () => ipcRenderer.invoke('ck:printer-state');",
+  '// Which printer this app prints to, and out loud when there is none: a print that cannot work',
+  '// must say so on the board instead of reporting a print nobody saw.',
+  '(function(){',
+  '  var bar=null;',
+  '  function show(txt){',
+  '    if(!bar){ bar=document.createElement("div"); bar.id="ckPrnBar";',
+  '      bar.style.cssText="position:fixed;left:0;right:0;top:0;z-index:2147483001;background:#7f1d1d;color:#fff;font:700 13px/1.3 system-ui,Segoe UI,sans-serif;padding:8px 12px;text-align:center";',
+  '      document.body.appendChild(bar); }',
+  '    if(bar.textContent!==txt) bar.textContent=txt;',
+  '  }',
+  '  function hide(){ if(bar){ try{bar.remove();}catch(e){} bar=null; } }',
+  '  function check(){',
+  '    try{ Promise.resolve(window.ckPrinterState()).then(function(s){',
+  '      if(!s) return;',
+  '      var bad=/paused|offline|error|paper|not available|no toner|jam|door open/i.test(String(s.status||""));',
+  '      if(s.ok===false) show("No usable printer" + (s.printer?" ("+s.printer+")":"") + " - nothing will print. Set the shop printer as the Windows default printer.");',
+  '      else if(bad) show("Printer " + (s.printer||"(default)") + " is " + s.status + " - printing will fail until it is ready.");',
+  '      else hide();',
+  '    }).catch(function(){}); }catch(e){}',
+  '  }',
+  '  setTimeout(check, 9000); setInterval(check, 60000);',
+  '})();',
   "window.ckUpdateCheck = () => ipcRenderer.invoke('ck:update-check');",
   "window.ckUpdateInstall = (why) => ipcRenderer.invoke('ck:update-install', String(why || ''));",
   '// The shell checks its own release and offers the update here. Nothing installs by itself:',
@@ -590,12 +629,41 @@ mainUpd = mainUpd.replace(updAnchor2, [
   "    ipcMain.handle('ck:update-check', async () => ckUpdCheck());",
   "    ipcMain.handle('ck:update-install', async (event, reason) => ckUpdInstall(reason));",
   "    ipcMain.handle('ck:update-version', async () => ({ version: app.getVersion() }));",
+  "    ipcMain.handle('ck:printer-state', async () => { try { return await ckSpool(); } catch (e) { return { ok: false, reason: String((e && e.message) || e) }; } });",
   '    setTimeout(() => { ckUpdCheck().catch(() => {}); }, 20000);',
   '    setInterval(() => { ckUpdCheck().catch(() => {}); }, 6 * 60 * 60 * 1000);',
   updAnchor2,
 ].join('\n'));
 write('main.js', mainUpd);
 must(mainUpd.includes('ck:update-install'), 'the updater did not apply');
+
+// ---- 2h4. the board he asked for: no Unsaved orders strip, two-press Enter, Bill 1/2/3 ---
+let app3 = read('site/app.js');
+must(!app3.includes('ckBoardSpec'), 'the board spec patch is already in this copy');
+
+// (a) the Unsaved orders section comes off the board. The drafts themselves stay in storage;
+//     the section is what he asked to remove.
+const unsavedStart = app3.indexOf('const draftsHtml=drafts.filter(d=>d.type!=="table").length?');
+must(unsavedStart > 0, 'the Unsaved orders block was not found');
+const unsavedEnd = app3.indexOf('const othersHtml=', unsavedStart);
+must(unsavedEnd > unsavedStart, 'the end of the Unsaved orders block was not found');
+app3 = app3.slice(0, unsavedStart) + 'const draftsHtml="";/* ckBoardSpec: Unsaved orders section removed on request; drafts stay in storage */\n' + app3.slice(unsavedEnd);
+
+// (b) Enter on the board: first press opens the named-bill typing sheet, second creates it.
+const onePress = 'else{quickStartBill(ckQuickNextName())}';
+must(app3.includes(onePress), 'the one-press Enter branch was not found');
+app3 = app3.replace(onePress, 'else{ckQuickOpen()}');
+
+// (c) the generated name is Bill 1, Bill 2, ... (old Order N kept in the count so numbers never repeat)
+const nextName = 'function ckQuickNextName(){let max=ckQuickSeq;try{(S.orders||[]).forEach(o=>{const m=/^Order\\s+(\\d+)$/i.exec(String(o&&o.ref||""));if(m)max=Math.max(max,Number(m[1]))})}catch(e){}return"Order "+(max+1)}';
+must(app3.includes(nextName), 'the quick name generator was not found');
+app3 = app3.replace(nextName, 'function ckQuickNextName(){let max=ckQuickSeq;try{(S.orders||[]).forEach(o=>{const m=/^(?:Order|Bill)\\s+(\\d+)$/i.exec(String(o&&o.ref||""));if(m)max=Math.max(max,Number(m[1]))})}catch(e){}return"Bill "+(max+1)}');
+const createRe = 'const m=/^Order\\s+(\\d+)$/i.exec(name);';
+must(app3.includes(createRe), 'the quick create numbering check was not found');
+app3 = app3.replace(createRe, 'const m=/^(?:Order|Bill)\\s+(\\d+)$/i.exec(name);');
+app3 += '\n/* ckBoardSpec: two-press Enter, Bill numbering, no Unsaved orders section */\n';
+write('site/app.js', app3);
+must(app3.includes('ckBoardSpec'), 'the board spec patch did not apply');
 
 // ---- 2i. the counter board: nine across, three tight rows, boxes that do not grow ------
 // The page's own stylesheet pins the table cards with selectors built from dozens of :not(#zzz)
