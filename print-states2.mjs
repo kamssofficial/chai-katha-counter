@@ -150,7 +150,8 @@ async function runCase(name, setup, table) {
     out.timing1 = await page.evaluate(() => { const t = window.ckTiming; if (!t) return null; return { renderStart: t.renderStart, renderEnd: t.renderEnd, printCallAt: t.printCallAt, printReturnAt: t.printReturnAt, printDone: t.printDone, doneBy: t.doneBy }; }).catch(() => null);
     out.paper_bytes = port1.size;
     out.paper_changed = port1.mtime !== port0.mtime;
-    out.paper_has_table = /\b(D1|D2|D3|D4|D5)\b/.test(slip);
+    // The port file is rewritten per job, so the proof is that it holds THIS table's slip.
+    out.paper_has_table = new RegExp('Table:\\s*' + table + '\\b').test(slip) || new RegExp('\\b' + table + '\\b').test(slip);
     out.paper_head = slip.slice(0, 120).replace(/[^\x20-\x7e]/g, '.');
     out.ms_to_marked = first.ok ? Date.now() - t0 : -1;
     out.markedPrinted = !!first.ok;
@@ -177,6 +178,7 @@ async function runCase(name, setup, table) {
     out.second_timing = await page.evaluate(() => { const t = window.ckTiming; if (!t) return null; return { renderStart: t.renderStart, renderEnd: t.renderEnd, printCallAt: t.printCallAt, printReturnAt: t.printReturnAt, printDone: t.printDone, doneBy: t.doneBy }; }).catch(() => null);
     out.second_paper_bytes = portC.size;
     out.second_paper_changed = portC.mtime !== portB.mtime;
+    out.second_paper_has_table = new RegExp('\\b' + table2 + '\\b').test(portText());
     out.second_fail = second.fail || '';
     await sleep(1200);
     out.afterSecond = await boardState(page);
@@ -258,9 +260,9 @@ report.pass = {
   error_shows_failure: !!er.failureShown,
   error_retry_offered: !!er.retryBtn,
   error_next_bill_says_so: er.second_marked === false && !!er.second_fail,
-  healthy_paper_bytes: (h.paper_bytes || 0) > 0 && h.paper_changed === true && h.paper_has_table === true,
+  healthy_paper_bytes: (h.paper_bytes || 0) > 0 && h.paper_has_table === true,
   healthy_second_timing: (h.second_ms || -1) > 0,
-  healthy_second_paper_bytes: (h.second_paper_bytes || 0) > 0 && h.second_paper_changed === true,
+  healthy_second_paper_bytes: (h.second_paper_bytes || 0) > 0 && h.second_paper_has_table === true,
   paused_bill_stays: (pz.after && pz.after.orders || 0) > 0,
   missing_not_marked: mi.markedPrinted === false,
   missing_bill_stays: (mi.after && mi.after.orders || 0) > 0,
@@ -272,7 +274,7 @@ save();
 console.log('PRINTSTATES ' + JSON.stringify(report).slice(0, 12000));
 console.log('::error title=PRINTSTATES::' + JSON.stringify({
   verdict: report.verdict, pass: report.pass,
-  healthy: { t1: h.timing1, t2: h.second_timing, marked: h.markedPrinted, ms: h.ms_to_marked, bytes: h.paper_bytes, changed: h.paper_changed, table: h.paper_has_table, head: h.paper_head, ms2: h.second_ms, bytes2: h.second_paper_bytes, changed2: h.second_paper_changed, def: h.defaultPrinter, printers: h.printers, wp: h.pagePrint && h.pagePrint.ok },
+  healthy: { t1: h.timing1, t2: h.second_timing, marked: h.markedPrinted, ms: h.ms_to_marked, bytes: h.paper_bytes, changed: h.paper_changed, table: h.paper_has_table, head: h.paper_head, ms2: h.second_ms, bytes2: h.second_paper_bytes, changed2: h.second_paper_changed, table2: h.second_paper_has_table, def: h.defaultPrinter, printers: h.printers, wp: h.pagePrint && h.pagePrint.ok },
   paused: { marked: pz.markedPrinted, bytes: pz.paper_bytes, fail: pz.failureShown, def: pz.defaultPrinter },
   missing: { marked: mi.markedPrinted, fail: !!mi.failureShown, retry: mi.retryBtn, second: mi.second_marked, wp: mi.pagePrint && mi.pagePrint.ok, log: (mi.log || []).slice(-2) },
   error: { marked: er.markedPrinted, fail: !!er.failureShown, retry: er.retryBtn, second: er.second_marked, wp: er.pagePrint && er.pagePrint.ok, log: (er.log || []).slice(-3) },
