@@ -425,5 +425,69 @@ app = app.replace(oldTail, '}).then(()=>{if(window.__ckPrintOk===false){try{toas
 write('site/app.js', app);
 must(app.includes('window.__ckPrintOk'), 'the page print verdict did not apply');
 
+
+// ---- 2i. the counter board: nine across, three tight rows, boxes that do not grow ------
+// The page's own stylesheet pins the table cards with selectors built from dozens of :not(#zzz)
+// and #app repetitions, so a later rule cannot win. The page itself overrides them the only way
+// that works: inline styles marked important. This does the same for the board, on every render.
+let app2 = read('site/app.js');
+must(!app2.includes('ckBoardCompact'), 'the board patch is already in this copy');
+app2 += [
+  '',
+  '/* ck-board-9: the counter board, nine across, three tight rows, boxes that do not grow */',
+  '(function(){',
+  '  function board(){',
+  '    try{',
+  "      if(!window.matchMedia('(min-width:1024px)').matches) return;",
+  '      var main=document.getElementById("main");',
+  '      if(main) main.style.setProperty("padding","8px 12px 10px","important");',
+  '      var g=document.querySelector("#main > .grid.tables");',
+  '      if(g){',
+  '        g.style.setProperty("grid-template-columns","repeat(9,minmax(0,1fr))","important");',
+  '        g.style.setProperty("gap","6px","important");',
+  '        g.style.setProperty("max-width","1290px","important");',
+  '        g.style.setProperty("grid-auto-rows","108px","important");',
+  '        g.style.setProperty("align-content","start","important");',
+  '        g.style.setProperty("justify-content","start","important");',
+  '        g.style.setProperty("margin-left","auto","important");',
+  '        g.style.setProperty("margin-right","auto","important");',
+  '        var cards=g.children;',
+  '        for(var i=0;i<cards.length;i++){',
+  '          var c=cards[i];',
+  '          c.style.setProperty("height","108px","important");',
+  '          c.style.setProperty("min-height","108px","important");',
+  '          c.style.setProperty("max-height","108px","important");',
+  '          c.style.setProperty("aspect-ratio","auto","important");',
+  '          c.style.setProperty("padding","6px 4px","important");',
+  '          c.style.setProperty("border-radius","12px","important");',
+  '          c.style.setProperty("gap","1px","important");',
+  '          var tn=c.querySelector(".tn"), st=c.querySelector(".st"), am=c.querySelector(".billamt");',
+  '          if(tn) tn.style.setProperty("font-size","22px","important");',
+  '          if(st) st.style.setProperty("font-size","11px","important");',
+  '          if(am) am.style.setProperty("font-size","15px","important");',
+  '        }',
+  '      }',
+  '      var pg=document.getElementById("ckPrintedGrid");',
+  '      if(pg){',
+  '        pg.style.setProperty("grid-template-columns","repeat(9,minmax(0,1fr))","important");',
+  '        pg.style.setProperty("gap","6px","important");',
+  '        pg.style.setProperty("max-width","1290px","important");',
+  '        pg.style.setProperty("grid-auto-rows","108px","important");',
+  '        var pc=pg.children;',
+  '        for(var k=0;k<pc.length;k++){ pc[k].style.setProperty("height","108px","important"); pc[k].style.setProperty("min-height","108px","important"); pc[k].style.setProperty("max-height","108px","important"); }',
+  '      }',
+  '    }catch(e){}',
+  '  }',
+  '  window.ckBoardCompact=board;',
+  '  var r=window.render;',
+  '  if(typeof r==="function"&&!r.__ckBoard9){ window.render=function(){ var out=r.apply(this,arguments); try{board();setTimeout(board,60);setTimeout(board,300);}catch(e){} return out; }; window.render.__ckBoard9=1; }',
+  '  [0,200,800,1600,3000].forEach(function(t){ setTimeout(board,t); });',
+  '  window.addEventListener("resize",function(){ setTimeout(board,120); });',
+  '})();',
+  '',
+].join('\n');
+write('site/app.js', app2);
+must(app2.includes('ckBoardCompact'), 'the board patch did not apply');
+
 const page = JSON.parse(read('site/version.json')).version;
 console.log('OFFLINE PACK OK: ' + NAME + ' ' + VERSION + ', appId ' + APP_ID + ', page build ' + page + ', no update feed, own profile, offline copy armed');
