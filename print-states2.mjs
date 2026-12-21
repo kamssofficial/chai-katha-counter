@@ -116,6 +116,7 @@ async function runCase(name, setup, table) {
     // One bill, one tap: the button the shop presses when a table is done. Time it from the
     // tap to the bill landing in Printed bills, and count the bytes that reached the printer.
     const port0 = portStat();
+    await page.evaluate(() => { try { window.ckTiming = null; } catch (e) {} }).catch(() => {});
     const t0 = Date.now();
     out.printCall = await page.evaluate(() => {
       try { saveBillAndPrint(); return 'saveBillAndPrint'; }
@@ -146,6 +147,7 @@ async function runCase(name, setup, table) {
     const first = await waitFor(out.before.printedCards, 34000);
     const port1 = portStat();
     const slip = portText();
+    out.timing1 = await page.evaluate(() => { const t = window.ckTiming; if (!t) return null; return { renderStart: t.renderStart, renderEnd: t.renderEnd, printCallAt: t.printCallAt, printReturnAt: t.printReturnAt, printDone: t.printDone, doneBy: t.doneBy }; }).catch(() => null);
     out.paper_bytes = port1.size;
     out.paper_changed = port1.mtime !== port0.mtime;
     out.paper_has_table = /\b(D1|D2|D3|D4|D5)\b/.test(slip);
@@ -164,13 +166,15 @@ async function runCase(name, setup, table) {
     await sleep(800);
     const base2 = (await boardState(page)).printedCards || 0;
     const portB = portStat();
-    const t1 = Date.now();
     out.secondBill = await takeBill(page, table2);
+    await page.evaluate(() => { try { window.ckTiming = null; } catch (e) {} }).catch(() => {});
+    const t1 = Date.now();
     out.secondCall = await page.evaluate(() => { try { saveBillAndPrint(); return 'saveBillAndPrint'; } catch (e) { try { saveAndPrintOrder(); return 'saveAndPrintOrder'; } catch (e2) { return String((e2 && e2.message) || e2); } } }).catch((e) => String(e).slice(0, 160));
     const second = await waitFor(base2, 34000);
     out.second_marked = !!second.ok;
     out.second_ms = second.ok ? Date.now() - t1 : -1;
     const portC = portStat();
+    out.second_timing = await page.evaluate(() => { const t = window.ckTiming; if (!t) return null; return { renderStart: t.renderStart, renderEnd: t.renderEnd, printCallAt: t.printCallAt, printReturnAt: t.printReturnAt, printDone: t.printDone, doneBy: t.doneBy }; }).catch(() => null);
     out.second_paper_bytes = portC.size;
     out.second_paper_changed = portC.mtime !== portB.mtime;
     out.second_fail = second.fail || '';
@@ -268,7 +272,7 @@ save();
 console.log('PRINTSTATES ' + JSON.stringify(report).slice(0, 12000));
 console.log('::error title=PRINTSTATES::' + JSON.stringify({
   verdict: report.verdict, pass: report.pass,
-  healthy: { marked: h.markedPrinted, ms: h.ms_to_marked, bytes: h.paper_bytes, changed: h.paper_changed, table: h.paper_has_table, head: h.paper_head, ms2: h.second_ms, bytes2: h.second_paper_bytes, changed2: h.second_paper_changed, def: h.defaultPrinter, printers: h.printers, wp: h.pagePrint && h.pagePrint.ok },
+  healthy: { t1: h.timing1, t2: h.second_timing, marked: h.markedPrinted, ms: h.ms_to_marked, bytes: h.paper_bytes, changed: h.paper_changed, table: h.paper_has_table, head: h.paper_head, ms2: h.second_ms, bytes2: h.second_paper_bytes, changed2: h.second_paper_changed, def: h.defaultPrinter, printers: h.printers, wp: h.pagePrint && h.pagePrint.ok },
   paused: { marked: pz.markedPrinted, bytes: pz.paper_bytes, fail: pz.failureShown, def: pz.defaultPrinter },
   missing: { marked: mi.markedPrinted, fail: !!mi.failureShown, retry: mi.retryBtn, second: mi.second_marked, wp: mi.pagePrint && mi.pagePrint.ok, log: (mi.log || []).slice(-2) },
   error: { marked: er.markedPrinted, fail: !!er.failureShown, retry: er.retryBtn, second: er.second_marked, wp: er.pagePrint && er.pagePrint.ok, log: (er.log || []).slice(-3) },
