@@ -643,11 +643,18 @@ must(!app3.includes('ckBoardSpec'), 'the board spec patch is already in this cop
 
 // (a) the Unsaved orders section comes off the board. The drafts themselves stay in storage;
 //     the section is what he asked to remove.
-const unsavedStart = app3.indexOf('const draftsHtml=drafts.filter(d=>d.type!=="table").length?');
-must(unsavedStart > 0, 'the Unsaved orders block was not found');
-const unsavedEnd = app3.indexOf('const othersHtml=', unsavedStart);
-must(unsavedEnd > unsavedStart, 'the end of the Unsaved orders block was not found');
-app3 = app3.slice(0, unsavedStart) + 'const draftsHtml="";/* ckBoardSpec: Unsaved orders section removed on request; drafts stay in storage */\n' + app3.slice(unsavedEnd);
+// (a) no drafts area and no draft wording: a bill that is being taken is an open bill and is
+//     drawn on the board like one. The stored copy stays - it is what makes a reload keep the
+//     bill - but nothing calls it a draft and nothing sits in a separate section.
+const draftsOld = app3.indexOf('const draftsHtml=drafts.filter(d=>d.type!=="table").length?');
+must(draftsOld > 0, 'the drafts block was not found');
+const draftsEnd = app3.indexOf('const othersHtml=', draftsOld);
+must(draftsEnd > draftsOld, 'the end of the drafts block was not found');
+app3 = app3.slice(0, draftsOld) + [
+  'const draftsHtml=drafts.filter(d=>d.type!=="table").length?`<div class="grid tables">${drafts.filter(d=>d.type!=="table").map(d=>`<button data-ck-hold="open" data-ck-type="${esc(d.type)}" data-ck-ref="${esc(d.ref)}" class="tcard" onclick="startOrder(decodeURIComponent(\'${jsq(d.type)}\'),decodeURIComponent(\'${encodeURIComponent(d.ref).replace(/\'/g,"%27")}\'))"><span class="tn" style="font-size:16px">${esc(orderRefLabel(d))}</span><span class="st">${(d.items||[]).length} item${(d.items||[]).length===1?"":"s"} · tap to continue</span></button>`).join("")}</div>`:"";',
+  '/* ckBoardSpec: no drafts section and no draft wording; the open bill is drawn as an open bill */',
+  '',
+].join('\n') + app3.slice(draftsEnd);
 
 // (b) Enter on the board: first press opens the named-bill typing sheet, second creates it.
 const onePress = 'else{quickStartBill(ckQuickNextName())}';
