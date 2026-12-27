@@ -10,7 +10,7 @@ on:
         required: false
         default: '0.2.0'
 permissions:
-  contents: write
+  contents: read
 jobs:
   build:
     runs-on: windows-latest
@@ -19,8 +19,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - name: Fetch the counter page from the live site
-        run: node fetch-site.js
+      - name: Fetch the counter page, pinned to the build this patch was proven against
+        shell: bash
+        run: |
+          node fetch-site.js
+          node -e "const fs=require('fs'),c=require('crypto');const sha=c.createHash('sha256').update(fs.readFileSync('site/app.js')).digest('hex');const v=JSON.parse(fs.readFileSync('site/version.json','utf8')).version;if(v!==1001){console.error('the site is serving page '+v+', not the pinned 1001');process.exit(1)}if(sha!=='8829bd4ef54f9884d3fd6d0d8e29b1fc309ccc30d516d203523462d1e839432a'){console.error('site/app.js is '+sha+', not the pinned build');process.exit(1)}console.log('pinned page 1001, app.js '+sha)"
       - name: Record the page we bundled
         shell: pwsh
         run: |
@@ -47,6 +50,8 @@ jobs:
         env:
           CK_OFFLINE_VERSION: ${{ inputs.version }}
         run: node offline-pack.mjs
+      - name: Apply the 0.2.1 LAN changes
+        run: node lan-patch30.mjs
       - name: Install the build tools
         run: npm install --no-audit --no-fund
       - name: Build the installer and the portable exe
@@ -112,6 +117,17 @@ jobs:
           Write-Host ("live counter in the same folder after install: " + $(if ($live) { $live.FullName } else { 'none on this runner' }))
           $shortcut = Get-ChildItem "$env:USERPROFILE\Desktop" -Filter '*Chai*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
           Write-Host ("desktop shortcuts: " + ($shortcut -join ', '))
+      - name: Block the app from the shop's backend before anything launches it
+        shell: pwsh
+        run: |
+          $exe = $env:CK_EXE
+          if (-not $exe) { throw 'CK_EXE is not set' }
+          Remove-NetFirewallRule -DisplayName 'ck-proof-block' -ErrorAction SilentlyContinue
+          New-NetFirewallRule -DisplayName 'ck-proof-block' -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
+          Write-Host ('outbound blocked for ' + $exe)
+      - name: Check the LAN routes the phones use
+        shell: pwsh
+        run: ./lan-route-check.ps1
       - name: Printer on a file port
         shell: pwsh
         run: |
@@ -126,7 +142,7 @@ jobs:
           rundll32 printui.dll,PrintUIEntry /y /n "CKTest"
           "CK_PRINT_FILE=$out" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "printer CKTest on $out"
-      - name: Warm it online, then prove it with the network cut
+      - name: Prove it with the network cut
         shell: pwsh
         env:
           CK_PROFILE: ${{ runner.temp }}\off-profile
@@ -154,15 +170,3 @@ jobs:
           foreach ($k in $r.pass.PSObject.Properties.Name) { if (-not $r.pass.$k) { $bad += $k } }
           Write-Host ('verdict ' + $r.verdict + ' failed: ' + ($bad -join ', '))
           if ($bad.Count -gt 0) { throw ('the offline counter did not pass: ' + ($bad -join ', ')) }
-      - name: Publish the installer and the evidence
-        if: always()
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release view offline-latest *> $null
-          if ($LASTEXITCODE -ne 0) { gh release create offline-latest --title 'Chai Katha Counter Offline (separate install)' --notes 'Separate offline install. Tested with the network cut.' --prerelease }
-          foreach ($f in @(Get-ChildItem dist -Filter *.exe -ErrorAction SilentlyContinue)) { gh release upload offline-latest $f.FullName --clobber }
-          foreach ($f in @('offline-report.json')) { if (Test-Path $f) { gh release upload offline-latest $f --clobber } }
-          foreach ($f in @(Get-ChildItem shots -File -ErrorAction SilentlyContinue)) { gh release upload offline-latest $f.FullName --clobber }
-          Write-Host 'published'
