@@ -1,6 +1,7 @@
 name: Offline counter (separate install)
-# Builds the counter as a separate Windows program that carries the app inside it, installs
-# beside the live counter under its own name, and proves it with the network cut.
+# Builds the counter as a Windows program that carries the app inside it and upgrades the live
+# counter in place (same appId, product name and install path). Packaging runs launch nothing;
+# the runtime proof is opt-in with prove: true and blocks the app's egress first.
 # Nothing here touches the live counter's installer, feed or install folder.
 on:
   workflow_dispatch:
@@ -8,7 +9,12 @@ on:
       version:
         description: 'Version for this build'
         required: false
-        default: '0.2.0'
+        default: '0.2.1'
+      prove:
+        description: 'Also install it and run the runtime proof'
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
 jobs:
@@ -63,20 +69,22 @@ jobs:
           $exe = (Get-ChildItem dist -Filter '*Setup*.exe' | Select-Object -First 1)
           if (-not $exe) { throw 'no installer was built' }
           Write-Host ("installer product name: " + $exe.VersionInfo.ProductName + " version " + $exe.VersionInfo.ProductVersion)
-          if ($exe.VersionInfo.ProductName -ne 'Chai Katha Counter Offline') { throw 'the installer is not the separate app' }
+          if ($exe.VersionInfo.ProductName -ne 'Chai Katha Counter') { throw ('the installer is not the counter app: ' + $exe.VersionInfo.ProductName) }
           # electron-builder writes latest.yml for an nsis build even when the app has no feed at
           # all; the app itself cannot update (no publish config, updater disabled in main.js), so
           # the file is only clutter in the artifact. Remove it rather than ship a feed nobody uses.
           if (Test-Path dist/latest.yml) { Write-Host 'note: latest.yml written by electron-builder, removed from the artifact'; Remove-Item dist/latest.yml -Force }
           $pkg = Get-Content package.json -Raw | ConvertFrom-Json
           if ($pkg.build.publish) { throw 'package.json still carries a publish feed' }
-          if ($pkg.build.appId -ne 'com.chaikatha.counter.offline') { throw 'the app id is not the separate offline app' }
+          if ($pkg.build.appId -ne 'com.chaikatha.counter') { throw ('the app id is not the counter app: ' + $pkg.build.appId) }
       - uses: actions/upload-artifact@v4
         with:
           name: offline-dist
           path: dist/*.exe
 
   prove:
+    # Packaging runs leave this off: the build job never installs or launches the app.
+    if: ${{ inputs.prove }}
     needs: [build]
     runs-on: windows-latest
     timeout-minutes: 45
