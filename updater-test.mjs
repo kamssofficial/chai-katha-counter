@@ -326,7 +326,36 @@ const closeApp = async (pid) => {
     // counter is idle, or the second check is skipped and the quiet hour installs nothing.
     startIdle();
     step('idle reporter on again', {});
-    const log3 = await waitForLog('downloaded ' + newV, 780000);
+    // A relaunch after closing with a bill open puts that bill back on the screen, and the
+    // shell reads the restored view as busy - "check skipped, sheet" - so the fresh download
+    // never happens and the clean close has nothing to install. Clear the page's own state
+    // while waiting, or this step measures the restored bill instead of the updater.
+    const clearPageBusy = async () => {
+      try {
+        const b = await chromium.connectOverCDP('http://127.0.0.1:' + CDP_PORT);
+        const c = b.contexts()[0];
+        const pages = (c && c.pages()) || [];
+        const pg = pages.find((x) => (x.url() || '').indexOf('41739') >= 0) || pages[0];
+        if (!pg) return false;
+        await pg.keyboard.press('Escape').catch(() => {});
+        await pg.evaluate(() => {
+          try {
+            S.editOrderId = null; S.editBase = null; S.pendingPick = null; S.printedEdit = false; S.view = 'home';
+            if (typeof render === 'function') render();
+          } catch (e) {}
+        }).catch(() => {});
+        return true;
+      } catch (e) { return false; }
+    };
+    let log3 = readUpdateLog();
+    const downloadDeadline = Date.now() + 780000;
+    let lastClear = 0, clears = 0;
+    while (Date.now() < downloadDeadline && log3.text.indexOf('downloaded ' + newV) < 0) {
+      if (Date.now() - lastClear > 20000) { lastClear = Date.now(); if (await clearPageBusy()) clears++; }
+      await sleep(2000);
+      log3 = readUpdateLog();
+    }
+    step('cleared the restored view while waiting', { clears });
     // Keep reporting idle through the install itself. The quiet hour is the shell's
     // decision, and a sheet the page left open would defer it again - which is exactly
     // what happened on the run before this one.
