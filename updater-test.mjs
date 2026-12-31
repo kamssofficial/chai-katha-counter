@@ -325,7 +325,9 @@ const closeApp = async (pid) => {
     startIdle();
     step('idle reporter on again', {});
     const log3 = await waitForLog('downloaded ' + newV, 780000);
-    stopIdle();
+    // Keep reporting idle through the install itself. The quiet hour is the shell's
+    // decision, and a sheet the page left open would defer it again - which is exactly
+    // what happened on the run before this one.
     step('downloaded again', { ready: log3.text.indexOf('downloaded ' + newV) >= 0 });
     await sleep(4000);
     let page2 = null;
@@ -401,7 +403,6 @@ const closeApp = async (pid) => {
       step('relaunched on the new build against the wrong package', { pid: app3.pid });
       startIdle();
       const log5 = await waitForLog('refused update', 780000);
-      stopIdle();
       const refused = log5.text.indexOf('refused update') >= 0;
       const pendingLeft = (() => { try { const d = path.join(process.env.LOCALAPPDATA || '', 'chai-katha-counter-updater', 'pending'); return fs.readdirSync(d).filter((f) => /\.exe$/i.test(f)); } catch (e) { return []; } })();
       const versionAfterRefusal = exeVersion(exe);
