@@ -218,7 +218,29 @@ const closeApp = async (pid) => {
     // 1. it must find and download the newer build by itself
     const app = launch(exe, `http://127.0.0.1:${FEED_PORT}`);
     step('launched older build', { pid: app.pid });
-    const log1 = await waitForLog('downloaded ' + newV, 240000);
+    // The page reports "a sheet is open" on a fresh runner (it has no device approval, so
+    // its own deny card counts as one). The shell steps back ten minutes when it is busy,
+    // which is right for the shop and wrong for this test, so the test tells the shell the
+    // counter is idle through the same route the page uses - and stops doing it before the
+    // open-bill step, so that step still proves what it is meant to prove.
+    let keepIdle = true;
+    let idlePosts = 0;
+    const idleTimer = setInterval(async () => {
+      if (!keepIdle) return;
+      try {
+        const r = await fetch('http://127.0.0.1:41739/ck/pos-state', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ busy: false, why: '' }),
+        });
+        if (r.ok) idlePosts++;
+      } catch (e) {}
+    }, 5000);
+    const stopIdle = () => { keepIdle = false; clearInterval(idleTimer); };
+    step('idle reporter on', { port: 41739 });
+    // One step-back is ten minutes, so the window has to cover it.
+    const log1 = await waitForLog('downloaded ' + newV, 780000);
+    stopIdle();
+    step('idle reporter off', { posts: idlePosts });
     const gotReady = log1.text.indexOf('downloaded ' + newV) >= 0;
     step('background download', { ready: gotReady, logPath: log1.path, tail: log1.text.split('\n').slice(-6) });
     if (!gotReady) return fail('the older build never downloaded the newer one by itself', { log: log1.text.split('\n').slice(-12) });
