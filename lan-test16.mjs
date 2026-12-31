@@ -235,6 +235,52 @@ try {
     return { resp: JSON.stringify(r === undefined ? null : r).slice(0, 120), pressMs: pressMs };
   });
 
+  // 3b. table D6: the save block, phase by phase. Nothing in the page changes: the test wraps
+  // the page's own functions for the duration of one Save and print, so the number that matters
+  // - the wait between adding items and paper - is split into where it actually goes.
+  await runFlow(page, 'save-phases', 'bill', async () => {
+    const ph = {};
+    const calls = {};
+    const wrap = (name) => {
+      try {
+        const orig = window[name];
+        if (typeof orig !== 'function') return;
+        window[name] = function () {
+          const a = arguments;
+          const t = performance.now();
+          const done = () => { ph[name] = (ph[name] || 0) + (performance.now() - t); calls[name] = (calls[name] || 0) + 1; };
+          let r;
+          try { r = orig.apply(this, a); } catch (e) { done(); throw e; }
+          if (r && typeof r.then === 'function') return r.then(function (v) { done(); return v; }, function (e) { done(); throw e; });
+          done();
+          return r;
+        };
+      } catch (e) {}
+    };
+    ['dbPut', 'dbDel', 'render', 'queueOrder', 'syncPushOrder', 'doPrintHTML', 'ckReceiptDocHTML', 'prepareThermalPrint'].forEach(wrap);
+    openTable('D6');
+    await new Promise((r) => setTimeout(r, 300));
+    chgQty('m1', 1);
+    chgQty('m1', 1);
+    const t0 = performance.now();
+    const r = await saveBillAndPrint();
+    const total = Math.round(performance.now() - t0);
+    let timing = null;
+    try {
+      if (typeof ckTiming !== 'undefined' && ckTiming) {
+        timing = {
+          renderStart: ckTiming.renderStart || 0, renderEnd: ckTiming.renderEnd || 0,
+          printCalled: ckTiming.printCalled || 0, printDone: ckTiming.printDone || 0,
+          renderMs: (ckTiming.renderEnd && ckTiming.renderStart) ? ckTiming.renderEnd - ckTiming.renderStart : 0,
+          pressMs: (ckTiming.printCalled && ckTiming.renderEnd) ? ckTiming.printCalled - ckTiming.renderEnd : 0,
+        };
+      }
+    } catch (e) {}
+    const rounded = {};
+    Object.keys(ph).forEach(function (k) { rounded[k] = Math.round(ph[k]); });
+    return { total: total, phases: rounded, calls: calls, timing: timing, resp: JSON.stringify(r === undefined ? null : r).slice(0, 120) };
+  });
+
   // 4. table D4: one tea, saved, then the same bill asked for over the LAN endpoint
   const d4 = await runFlow(page, 'lan-setup', 'bill', async () => {
     openTable('D4');
@@ -300,6 +346,12 @@ try {
     billMode: bill.mode, billBytes: bill.rawBytes, billEndToEndMs: bill.ms, billSlip: bill.slip && bill.slip.size, billPort: bill.port && bill.port.size,
     kotMode: kot.mode, kotBytes: kot.rawBytes, kotEndToEndMs: kot.ms, kotSlip: kot.slip && kot.slip.size,
     kotPressMs: (kot.pageResp && kot.pageResp.pressMs) || 0,
+    savePhases: (function () {
+      try {
+        const c = out.cases.filter(function (x) { return x.label === 'save-phases'; }).pop();
+        return c ? c.pageResp : null;
+      } catch (e) { return null; }
+    })(),
     counterMode: counter.mode, counterBytes: counter.rawBytes, counterEndToEndMs: counter.ms,
     counterPressMs: (counter.pageResp && counter.pageResp.pressMs) || 0,
     lanMode: lan.mode, lanBytes: lan.rawBytes, lanEndToEndMs: lan.ms, lanPrintMs: lan.printMs,
