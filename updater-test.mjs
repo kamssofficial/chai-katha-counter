@@ -127,6 +127,18 @@ const serveFeed = () => new Promise((resolve) => {
   server.listen(FEED_PORT, '127.0.0.1', () => resolve(server));
 });
 
+// A static feed for any folder, used to offer the counter a package that is not this app.
+const serveDir = (dir, port) => new Promise((resolve) => {
+  const server = http.createServer((req, res) => {
+    const name = decodeURIComponent((req.url || '/').split('?')[0]).replace(/^\/+/, '');
+    const p = path.join(dir, name);
+    if (!name || !fs.existsSync(p) || !fs.statSync(p).isFile()) { res.writeHead(404); res.end('no'); return; }
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fs.statSync(p).size });
+    fs.createReadStream(p).pipe(res);
+  });
+  server.listen(port, '127.0.0.1', () => resolve(server));
+});
+
 // Closing the window from inside the page is the close a person does, and it is
 // the one that reliably reaches before-quit. CloseMainWindow left the app running
 // on this runner.
@@ -223,7 +235,7 @@ const closeApp = async (pid) => {
     // which is right for the shop and wrong for this test, so the test tells the shell the
     // counter is idle through the same route the page uses - and stops doing it before the
     // open-bill step, so that step still proves what it is meant to prove.
-    let keepIdle = true;
+    let keepIdle = false;
     let idlePosts = 0;
     const idleTimer = setInterval(async () => {
       if (!keepIdle) return;
@@ -235,7 +247,9 @@ const closeApp = async (pid) => {
         if (r.ok) idlePosts++;
       } catch (e) {}
     }, 5000);
-    const stopIdle = () => { keepIdle = false; clearInterval(idleTimer); };
+    const startIdle = () => { keepIdle = true; };
+    const stopIdle = () => { keepIdle = false; };
+    startIdle();
     step('idle reporter on', { port: 41739 });
     // One step-back is ten minutes, so the window has to cover it.
     const log1 = await waitForLog('downloaded ' + newV, 780000);
@@ -306,7 +320,12 @@ const closeApp = async (pid) => {
     step('update log cleared before the clean close', { logCleared });
     const app2 = launch(exe, `http://127.0.0.1:${FEED_PORT}`);
     step('relaunched', { pid: app2.pid });
-    const log3 = await waitForLog('downloaded ' + newV, 240000);
+    // The same sheet problem returns with the fresh launch: keep telling the shell the
+    // counter is idle, or the second check is skipped and the quiet hour installs nothing.
+    startIdle();
+    step('idle reporter on again', {});
+    const log3 = await waitForLog('downloaded ' + newV, 780000);
+    stopIdle();
     step('downloaded again', { ready: log3.text.indexOf('downloaded ' + newV) >= 0 });
     await sleep(4000);
     let page2 = null;
@@ -346,8 +365,57 @@ const closeApp = async (pid) => {
     step('installed version', { afterVersion, expected: newV, said: out.cleanCloseSaid, logTail: log4.text.split('\n').slice(-10) });
     if (!afterVersion.startsWith(newV)) return fail('the newer build did not install on a clean close', { afterVersion, expected: newV });
 
+    // 4. the build that is now installed must refuse a package that is not this application.
+    // This is the 16 December failure: a feed that offers a different program. The feed here
+    // serves a real Windows executable, correctly named and correctly hashed, that is simply
+    // not the counter. The new build must download it, look inside, refuse it and say so.
+    let fake = null;
+    try {
+      const fakeDir = path.join(os.tmpdir(), 'ck-fake-feed');
+      fs.rmSync(fakeDir, { recursive: true, force: true });
+      fs.mkdirSync(fakeDir, { recursive: true });
+      const src = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'notepad.exe');
+      const name = 'Chai-Katha-Counter-Setup-0.1.56.exe';
+      fs.copyFileSync(src, path.join(fakeDir, name));
+      const buf = fs.readFileSync(path.join(fakeDir, name));
+      const crypto = await import('node:crypto');
+      const sha512 = crypto.createHash('sha512').update(buf).digest('base64');
+      fs.writeFileSync(path.join(fakeDir, 'latest.yml'), [
+        'version: 0.1.56',
+        'files:',
+        '  - url: ' + name,
+        '    sha512: ' + sha512,
+        '    size: ' + buf.length,
+        'path: ' + name,
+        'sha512: ' + sha512,
+        'releaseDate: \'' + new Date().toISOString() + '\'',
+        '',
+      ].join('\n'));
+      fake = await serveDir(fakeDir, FEED_PORT + 1);
+      step('wrong-package feed serving', { port: FEED_PORT + 1, package: name, bytes: buf.length });
+    } catch (e) { out.fakeFeed = { error: String(e && e.message || e) }; }
+
+    if (fake) {
+      for (const p of updateLogPaths()) { try { if (fs.existsSync(p)) fs.rmSync(p); } catch (e) {} }
+      const app3 = launch(exe, `http://127.0.0.1:${FEED_PORT + 1}`);
+      step('relaunched on the new build against the wrong package', { pid: app3.pid });
+      startIdle();
+      const log5 = await waitForLog('refused update', 780000);
+      stopIdle();
+      const refused = log5.text.indexOf('refused update') >= 0;
+      const pendingLeft = (() => { try { const d = path.join(process.env.LOCALAPPDATA || '', 'chai-katha-counter-updater', 'pending'); return fs.readdirSync(d).filter((f) => /\.exe$/i.test(f)); } catch (e) { return []; } })();
+      const versionAfterRefusal = exeVersion(exe);
+      out.refusal = { refused, versionAfterRefusal, pendingLeft, tail: log5.text.split('\n').slice(-8) };
+      step('wrong package refused', { refused, versionAfterRefusal, pendingLeft });
+      try { await closeApp(app3.pid); } catch (e) {}
+      try { fake.close(); } catch (e) {}
+      if (!refused) return fail('the new build did not refuse a package that is not the counter', out.refusal);
+      if (!versionAfterRefusal.startsWith(newV)) return fail('a refused package still changed the installed version', { versionAfterRefusal });
+      if (pendingLeft.length) return fail('the refused package was left in the pending folder', { pendingLeft });
+    }
+
     out.ok = true;
-    out.pass = { downloaded_by_itself: true, deferred_while_bill_open: true, installed_on_clean_close: true, from: oldV, to: newV };
+    out.pass = { downloaded_by_itself: true, deferred_while_bill_open: true, installed_on_clean_close: true, refused_a_foreign_package: !!fake, from: oldV, to: newV };
     try { server.close(); } catch (e) {}
     finish();
   } catch (e) {
