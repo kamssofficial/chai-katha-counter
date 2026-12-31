@@ -35,6 +35,8 @@ const bail = (why, detail) => {
   console.error('UPDATER TEST STOPPED: ' + why + ' ' + JSON.stringify(detail || {}));
   process.exit(1);
 };
+// Nothing here may hang: the whole test fails loudly after 32 minutes.
+setTimeout(() => { try { bail('watchdog: the round-trip test ran longer than 32 minutes'); } catch (e) {} }, 32 * 60 * 1000);
 process.on('uncaughtException', (e) => bail('uncaught: ' + String((e && e.stack) || e)));
 process.on('unhandledRejection', (e) => bail('unhandled rejection: ' + String((e && e.stack) || e)));
 
@@ -402,7 +404,7 @@ const closeApp = async (pid) => {
       const app3 = launch(exe, `http://127.0.0.1:${FEED_PORT + 1}`);
       step('relaunched on the new build against the wrong package', { pid: app3.pid });
       startIdle();
-      const log5 = await waitForLog('refused update', 780000);
+      const log5 = await waitForLog('refused update', 360000);
       const refused = log5.text.indexOf('refused update') >= 0;
       const pendingLeft = (() => { try { const d = path.join(process.env.LOCALAPPDATA || '', 'chai-katha-counter-updater', 'pending'); return fs.readdirSync(d).filter((f) => /\.exe$/i.test(f)); } catch (e) { return []; } })();
       const versionAfterRefusal = exeVersion(exe);
@@ -410,7 +412,7 @@ const closeApp = async (pid) => {
       step('wrong package refused', { refused, versionAfterRefusal, pendingLeft });
       try { await closeApp(app3.pid); } catch (e) {}
       try { fake.close(); } catch (e) {}
-      if (!refused) return fail('the new build did not refuse a package that is not the counter', out.refusal);
+      if (!refused) return fail('the new build did not refuse a package that is not the counter within six minutes', out.refusal);
       if (!versionAfterRefusal.startsWith(newV)) return fail('a refused package still changed the installed version', { versionAfterRefusal });
       if (pendingLeft.length) return fail('the refused package was left in the pending folder', { pendingLeft });
     }
