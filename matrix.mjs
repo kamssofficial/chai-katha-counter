@@ -419,4 +419,34 @@ const measure = async () => {
   }
 };
 
-main().then(() => measure()).then(() => emit(null)).catch((e) => { emit(e); measure().then(() => {}); });
+// ---- the shell's own log, so the print path each cell took is in the job log ----
+// Without this the report shows bytes that never arrived and says nothing about why.
+const dumpShellLogs = async () => {
+  try {
+    const root = process.env.CK_PROFILE || '';
+    if (!root) { console.log('CKLOG skipped: no CK_PROFILE'); return; }
+    const files = [];
+    const walk = (d, depth) => {
+      if (depth > 4) return;
+      let names = [];
+      try { names = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
+      for (const n of names) {
+        const p2 = path.join(d, n.name);
+        if (n.isDirectory()) walk(p2, depth + 1);
+        else if (n.name === 'ck-diagnostic.log') files.push(p2);
+      }
+    };
+    walk(root, 0);
+    console.log('CKLOG files=' + files.length);
+    for (const f of files) {
+      let lines = [];
+      try { lines = fs.readFileSync(f, 'utf8').split(/\r?\n/); } catch (e) { continue; }
+      const keep = lines.filter((l) => /\[lan\] print|print doc|raw slip|print gate|print path|print ok|print failed|print doc printed|print doc raw/i.test(l)).slice(-25);
+      if (!keep.length) continue;
+      console.log('CKLOG ' + path.basename(path.dirname(f)) + ' (' + keep.length + ')');
+      for (const l of keep) console.log('CKLOG| ' + l.slice(0, 300));
+    }
+  } catch (e) { try { console.log('CKLOG error ' + String((e && e.message) || e)); } catch (_) {} }
+};
+
+main().then(() => measure()).then(() => dumpShellLogs()).then(() => emit(null)).catch((e) => { emit(e); measure().then(() => dumpShellLogs()); });

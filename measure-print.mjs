@@ -24,6 +24,7 @@ const argOf = (name, dflt) => {
 };
 const APP = argOf('app', process.env.CK_EXE || '');
 const LABEL = argOf('label', 'app');
+const LIVE = args.includes('--live');
 const PRINT_FILE = process.env.CK_PRINT_FILE || '';
 if (!APP) { console.error('NO_APP: pass --app "<exe path>"'); process.exit(2); }
 if (!PRINT_FILE) { console.error('NO_PRINT_FILE: set CK_PRINT_FILE to the file-port printer output'); process.exit(2); }
@@ -63,7 +64,9 @@ async function run() {
   fs.mkdirSync(profile, { recursive: true });
   const app = await electron.launch({
     executablePath: APP,
-    args: [`--user-data-dir=${profile}`, '--proxy-server=127.0.0.1:9', '--no-sandbox'],
+    args: LIVE
+      ? [`--user-data-dir=${profile}`, '--no-sandbox']
+      : [`--user-data-dir=${profile}`, '--proxy-server=127.0.0.1:9', '--no-sandbox'],
     timeout: 180000,
   });
   const page = await app.firstWindow({ timeout: 180000 });
