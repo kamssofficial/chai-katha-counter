@@ -80,3 +80,6 @@ write('main.js', main);
 write('preload.js', pre);
 write('pagebridge.js', bridge);
 console.log('lan-patch29: the open-bill state and the receipt document go over IPC, not the blocked loopback');
+
+// 0.1.56 runs next: the ledger overlay route and the package identity check for the updater.
+await import('./lan-patch30.mjs');
