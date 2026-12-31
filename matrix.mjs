@@ -4,7 +4,7 @@
 // Each cell reports what reached the printer, what the page was told, and whether the bill
 // was closed anyway. Verification only: nothing is published and no live site is touched.
 import { _electron as electron } from 'playwright';
-import { execSync } from 'child_process';
+import { execSync, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 
@@ -397,4 +397,26 @@ const main = async () => {
   }
 };
 
-main().then(() => emit(null)).catch((e) => emit(e));
+// ---- print measurement: the four numbers, on the packaged page ----
+// Runs after the matrix, so a measurement problem can never change the matrix verdict.
+const measure = async () => {
+  if (TARGET !== 'P') { console.log('CKMEASURE skipped: packaged target only'); return; }
+  try {
+    const script = path.join(process.cwd(), 'measure-print.mjs');
+    if (!fs.existsSync(script)) { console.log('CKMEASURE skipped: measure-print.mjs is not in this checkout'); return; }
+    const r = spawnSync(process.execPath, [script, '--app', EXE, '--label', 'packaged'], {
+      timeout: 420000, encoding: 'utf8', env: { ...process.env },
+    });
+    const text = String(r.stdout || '') + String(r.stderr || '');
+    const line = text.split(/\r?\n/).filter((l) => l.startsWith('CKMEASURE')).pop() || '';
+    try {
+      fs.writeFileSync('measure-report-' + TARGET + '.json',
+        JSON.stringify({ status: r.status, signal: r.signal, line, tail: text.slice(-4000) }, null, 1));
+    } catch (_) {}
+    console.log('CKMEASURE-' + TARGET + ' ' + (line || text.slice(-2500)));
+  } catch (e) {
+    try { console.log('CKMEASURE error ' + String((e && e.message) || e)); } catch (_) {}
+  }
+};
+
+main().then(() => measure()).then(() => emit(null)).catch((e) => { emit(e); measure().then(() => {}); });
