@@ -162,3 +162,6 @@ must(!main.includes("'https://chai-katha-ledger.pages.dev/'"), 'the old ledger a
 
 write('main.js', main);
 console.log('lan-patch30: ledger opens in the bridge view on the app\u2019s own origin; updater identifies the package before it installs');
+
+// 0.1.56 runs next: the print-doc channel the live page asks for, and the bridge fallback.
+await import('./lan-patch33.mjs');
