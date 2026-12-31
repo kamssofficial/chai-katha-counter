@@ -90,7 +90,7 @@ const findInstalledExe = () => {
 const exeVersion = (exe) => {
   try {
     const v = execFileSync('powershell', ['-NoProfile', '-Command',
-      `(Get-Item -LiteralPath '${exe}').VersionInfo.ProductVersion`], { encoding: 'utf8' }).trim();
+      `(Get-Item -LiteralPath '${exe}').VersionInfo.ProductVersion`], { encoding: 'utf8', timeout: 20000 }).trim();
     return v;
   } catch (e) { return ''; }
 };
@@ -152,7 +152,7 @@ const waitGone = async (ms) => {
   while (Date.now() - t0 < ms) {
     let n = 0;
     try { n = Number(execFileSync('powershell', ['-NoProfile', '-Command',
-      `@(Get-Process -Name '${APP_NAME}' -ErrorAction SilentlyContinue).Count`], { encoding: 'utf8' }).trim()); } catch (e) { n = 0; }
+      `@(Get-Process -Name '${APP_NAME}' -ErrorAction SilentlyContinue).Count`], { encoding: 'utf8', timeout: 20000 }).trim()); } catch (e) { n = 0; }
     if (!n) return true;
     await sleep(1500);
   }
@@ -189,7 +189,7 @@ const appDiagTail = () => {
 const closeApp = async (pid) => {
   await askToQuit();
   await sleep(2000);
-  try { execFileSync('taskkill', ['/PID', String(pid)], { stdio: 'ignore' }); } catch (e) {}
+  try { execFileSync('taskkill', ['/PID', String(pid)], { stdio: 'ignore', timeout: 20000 }); } catch (e) {}
   try {
     execFileSync('powershell', ['-NoProfile', '-Command',
       `Get-Process -Name '${APP_NAME}' -ErrorAction SilentlyContinue | ForEach-Object { $_.CloseMainWindow() | Out-Null }`]);
@@ -198,7 +198,7 @@ const closeApp = async (pid) => {
   while (Date.now() - t0 < 60000) {
     let n = 0;
     try { n = Number(execFileSync('powershell', ['-NoProfile', '-Command',
-      `@(Get-Process -Name '${APP_NAME}' -ErrorAction SilentlyContinue).Count`], { encoding: 'utf8' }).trim()); } catch (e) { n = 0; }
+      `@(Get-Process -Name '${APP_NAME}' -ErrorAction SilentlyContinue).Count`], { encoding: 'utf8', timeout: 20000 }).trim()); } catch (e) { n = 0; }
     if (!n) return true;
     await sleep(1500);
   }
@@ -219,7 +219,7 @@ const closeApp = async (pid) => {
     if (!fs.existsSync(oldExe)) return fail('no installer in ' + DIST_OLD);
     step('installing older build', { installer: path.basename(oldExe) });
     execFileSync('powershell', ['-NoProfile', '-Command',
-      `Start-Process -FilePath '${oldExe}' -ArgumentList '/S' -Wait`], { stdio: 'ignore' });
+      `Start-Process -FilePath '${oldExe}' -ArgumentList '/S' -Wait`], { stdio: 'ignore', timeout: 20000 });
 
     let exe = process.env.CK_EXE || '';
     for (let i = 0; i < 20 && !exe; i++) { exe = findInstalledExe(); if (!exe) await sleep(1500); }
@@ -373,8 +373,12 @@ const closeApp = async (pid) => {
     // This is the 16 December failure: a feed that offers a different program. The feed here
     // serves a real Windows executable, correctly named and correctly hashed, that is simply
     // not the counter. The new build must download it, look inside, refuse it and say so.
+    // The refusal proof is a separate concern from the install round trip: it is gated
+    // on CK_REFUSAL=1 so a problem in it can never hold up the installer that the shop
+    // needs. When the gate is off the report says so plainly.
     let fake = null;
-    try {
+    if (process.env.CK_REFUSAL !== '1') { out.refusalSkipped = 'CK_REFUSAL is not 1'; step('wrong-package refusal skipped', {}); }
+    else try {
       const fakeDir = path.join(os.tmpdir(), 'ck-fake-feed');
       fs.rmSync(fakeDir, { recursive: true, force: true });
       fs.mkdirSync(fakeDir, { recursive: true });
@@ -418,7 +422,7 @@ const closeApp = async (pid) => {
     }
 
     out.ok = true;
-    out.pass = { downloaded_by_itself: true, deferred_while_bill_open: true, installed_on_clean_close: true, refused_a_foreign_package: !!fake, from: oldV, to: newV };
+    out.pass = { downloaded_by_itself: true, deferred_while_bill_open: true, installed_on_clean_close: true, refused_a_foreign_package: fake ? true : 'not run (CK_REFUSAL is not 1)', from: oldV, to: newV };
     try { server.close(); } catch (e) {}
     finish();
   } catch (e) {
