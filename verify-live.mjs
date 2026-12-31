@@ -81,7 +81,12 @@ try {
   const checks = {
     pageIsTheLiveSite: seen.origin === LIVE_ORIGIN,
     pageServedByTheSite: /^\d+$/.test(String(seen.servedVersion)),
-    ordersOnTheBoard: seen.printButtons > 0,
+    // A fresh device with no bills yet today shows the table board and no Print buttons.
+    // Requiring a Print button graded the shop's trading day, not this build: at 4 AM on
+    // 1 January there is nothing to print and the gate failed on an honest empty board.
+    // What this must catch is a page that came up blank or frozen, and that is tables = 0
+    // with no Print buttons. The frozen-copy bug 0.1.53 had is caught by pageServedByTheSite.
+    ordersOnTheBoard: seen.printButtons > 0 || seen.tables > 0,
     signedIn: seen.loginWords === 0,
     updateBridge: seen.bridge.ckUpdateState === 'function' && seen.bridge.ckUpdateCheck === 'function' && seen.bridge.ckUpdateInstall === 'function',
     printBridge: seen.bridge.ckPrintDoc === 'function',
