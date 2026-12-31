@@ -260,14 +260,19 @@ try {
         };
       } catch (e) {}
     };
-    ['dbPut', 'dbDel', 'render', 'queueOrder', 'syncPushOrder', 'doPrintHTML', 'ckReceiptDocHTML', 'prepareThermalPrint'].forEach(wrap);
+    ['dbPut', 'dbDel', 'render', 'queueOrder', 'syncPushOrder', 'doPrintHTML', 'printJobHTML', 'smartPrint', 'ckReceiptDocHTML', 'prepareThermalPrint'].forEach(wrap);
     openTable('D6');
     await new Promise((r) => setTimeout(r, 300));
     chgQty('m1', 1);
     chgQty('m1', 1);
+    const off = Date.now() - performance.now();
     const t0 = performance.now();
     const r = await saveBillAndPrint();
     const total = Math.round(performance.now() - t0);
+    // The page marks the moment it calls print (ckTiming.printCalled, in epoch ms). That is the
+    // honest anchor for "before the press" and "after it", whether or not a wrapper caught the
+    // function that made the call.
+    try { if ((!printAt) && typeof ckTiming !== 'undefined' && ckTiming && ckTiming.printCalled) printAt = ckTiming.printCalled - off; } catch (e) {}
     const bucket = (before) => {
       const b = { calls: {}, ms: {} };
       for (const x of rec) {
