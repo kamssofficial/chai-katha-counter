@@ -248,7 +248,10 @@ try {
         window[name] = function () {
           const a = arguments;
           const t = performance.now();
-          if (name === 'doPrintHTML' && !printAt) printAt = t;
+          // The receipt document is built once, inside the print path, immediately before the
+          // print call. That is the anchor that does not slip: the page reuses one timing object
+          // across prints, so its own printCalled mark can be a previous bill's.
+          if (name === 'ckReceiptDocHTML' && !printAt) printAt = t;
           const r0 = { name: name, s: t, e: 0 };
           rec.push(r0);
           const done = () => { r0.e = performance.now(); };
@@ -272,7 +275,7 @@ try {
     // The page marks the moment it calls print (ckTiming.printCalled, in epoch ms). That is the
     // honest anchor for "before the press" and "after it", whether or not a wrapper caught the
     // function that made the call.
-    try { if ((!printAt) && typeof ckTiming !== 'undefined' && ckTiming && ckTiming.printCalled) printAt = ckTiming.printCalled - off; } catch (e) {}
+    // (no fallback to ckTiming here: its printCalled can belong to an earlier print)
     const bucket = (before) => {
       const b = { calls: {}, ms: {} };
       for (const x of rec) {
